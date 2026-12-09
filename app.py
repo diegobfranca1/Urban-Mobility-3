@@ -1,0 +1,1256 @@
+﻿"""
+GoIA / SAD-OD v0.3 — Plataforma Analítica de Demanda Origem-Destino Sintética
+Identidade Visual Oficial GoIA: Deep Navy (#091D42) & Gold/Orange (#F09510)
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+
+from modelo_sad_od import (
+    CIRCUIDADE_REF,
+    DIAS_BASE_VIVO,
+    GAMMA_PILOTO_REF,
+    TAXA_BASAL_REF,
+    calcular_curva_concentracao,
+    carregar_bairros_fortaleza,
+    carregar_dados_vivo,
+    carregar_geojson_zonas_vivo,
+    carregar_od_pasfor_bairros,
+    otimizar_gamma,
+    simular_od_fortaleza,
+)
+
+# ==========================================
+# PALETA OFICIAL GOIA
+# ==========================================
+GOIA_NAVY = "#091D42"
+GOIA_NAVY_LIGHT = "#143266"
+GOIA_GOLD = "#F09510"
+GOIA_GOLD_LIGHT = "#F7B752"
+GOIA_TEAL = "#0E7C7B"
+GOIA_SLATE = "#4A5B78"
+GOIA_BG = "#F7F9FC"
+GOIA_BORDER = "#DCE3EE"
+
+# ==========================================
+# CONFIGURAÇÃO DA PÁGINA E CSS GOIA
+# ==========================================
+st.set_page_config(
+    page_title="GoIA | SAD-OD — Inteligência de Demanda Urbana v0.3",
+    page_icon="🧭",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    f"""
+    <style>
+    .stApp {{
+        background-color: {GOIA_BG};
+    }}
+    section[data-testid="stSidebar"] {{
+        background-color: {GOIA_NAVY};
+        color: #FFFFFF;
+    }}
+    section[data-testid="stSidebar"] h1,
+    section[data-testid="stSidebar"] h2,
+    section[data-testid="stSidebar"] h3,
+    section[data-testid="stSidebar"] label,
+    section[data-testid="stSidebar"] p,
+    section[data-testid="stSidebar"] .stCaption {{
+        color: #F0F4FA !important;
+    }}
+    section[data-testid="stSidebar"] .stMarkdown hr {{
+        border-color: rgba(255, 255, 255, 0.16);
+    }}
+    .goia-hero {{
+        background: linear-gradient(110deg, {GOIA_NAVY} 0%, {GOIA_NAVY_LIGHT} 72%, #1C4280 100%);
+        border-bottom: 4px solid {GOIA_GOLD};
+        border-radius: 12px;
+        padding: 1.35rem 1.75rem;
+        margin-bottom: 1.15rem;
+        color: #FFFFFF;
+        box-shadow: 0 6px 20px rgba(9, 29, 66, 0.14);
+    }}
+    .goia-badge {{
+        display: inline-block;
+        background-color: {GOIA_GOLD};
+        color: {GOIA_NAVY};
+        font-weight: 700;
+        font-size: 0.72rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        padding: 0.22rem 0.65rem;
+        border-radius: 999px;
+        margin-bottom: 0.5rem;
+    }}
+    .goia-hero h1 {{
+        margin: 0;
+        font-size: 1.75rem;
+        font-weight: 800;
+        color: #FFFFFF;
+        line-height: 1.2;
+    }}
+    .goia-hero p {{
+        margin: 0.45rem 0 0 0;
+        font-size: 0.94rem;
+        color: #D7E2F2;
+    }}
+    div[data-testid="stMetric"] {{
+        background-color: #FFFFFF;
+        border: 1px solid {GOIA_BORDER};
+        border-left: 4px solid {GOIA_GOLD};
+        border-radius: 10px;
+        padding: 0.85rem 1rem;
+        box-shadow: 0 2px 8px rgba(9, 29, 66, 0.04);
+    }}
+    div[data-testid="stMetricLabel"] p {{
+        color: {GOIA_SLATE} !important;
+        font-weight: 600 !important;
+        font-size: 0.82rem !important;
+    }}
+    div[data-testid="stMetricValue"] {{
+        color: {GOIA_NAVY} !important;
+        font-weight: 800 !important;
+    }}
+    .stTabs [data-baseweb="tab-list"] {{
+        gap: 6px;
+        background-color: #FFFFFF;
+        padding: 6px;
+        border-radius: 10px;
+        border: 1px solid {GOIA_BORDER};
+    }}
+    .stTabs [data-baseweb="tab"] {{
+        border-radius: 7px;
+        padding: 0.5rem 1rem;
+        font-weight: 600;
+        color: {GOIA_SLATE};
+    }}
+    .stTabs [aria-selected="true"] {{
+        background-color: {GOIA_NAVY} !important;
+        color: #FFFFFF !important;
+    }}
+    .goia-callout {{
+        background-color: #FFFFFF;
+        border: 1px solid {GOIA_BORDER};
+        border-left: 4px solid {GOIA_NAVY};
+        border-radius: 8px;
+        padding: 0.9rem 1.1rem;
+        margin: 0.5rem 0 1rem 0;
+        font-size: 0.9rem;
+        color: {GOIA_NAVY};
+    }}
+    .goia-callout-warn {{
+        background-color: #FFF9EF;
+        border: 1px solid #F6D8A8;
+        border-left: 4px solid {GOIA_GOLD};
+        border-radius: 8px;
+        padding: 0.9rem 1.1rem;
+        margin: 0.6rem 0 1rem 0;
+        font-size: 0.88rem;
+        color: #4A3208;
+    }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+# ==========================================
+# HELPERS DE FORMATAÇÃO E CACHE DE DADOS
+# ==========================================
+
+def fmt_int(val: float) -> str:
+    return f"{int(round(val)):,}".replace(",", ".")
+
+
+def fmt_dec(val: float, casas: int = 2) -> str:
+    return f"{val:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+@st.cache_data(show_spinner=False)
+def get_bases():
+    df_b = carregar_bairros_fortaleza()
+    df_od = carregar_od_pasfor_bairros()
+    geojson = carregar_geojson_zonas_vivo()
+    vivo_pares, vivo_perfil, vivo_temp, vivo_cent = carregar_dados_vivo()
+    return df_b, df_od, geojson, vivo_pares, vivo_perfil, vivo_temp, vivo_cent
+
+
+@st.cache_data(show_spinner=False)
+def run_simulacao_cached(
+    escopo: str,
+    taxa_basal: float,
+    gamma: float,
+    fator_circuidade: float,
+    incluir_diagonal: bool,
+    modo_sintetico_puro: bool,
+    regionais_tuple: tuple[str, ...],
+):
+    df_b, df_od, _, _, _, _, _ = get_bases()
+    regs = list(regionais_tuple) if regionais_tuple else None
+    return simular_od_fortaleza(
+        df_b,
+        df_od,
+        escopo=escopo,
+        taxa_basal=taxa_basal,
+        gamma=gamma,
+        fator_circuidade=fator_circuidade,
+        incluir_diagonal=incluir_diagonal,
+        modo_sintetico_puro=modo_sintetico_puro,
+        regionais_filtro=regs,
+    )
+
+
+def build_mapa_fluxos(
+    df_zonas: pd.DataFrame,
+    df_pares: pd.DataFrame,
+    geojson_vivo: dict,
+    col_fluxo: str,
+    top_n_fluxos: int,
+    bairro_foco: str,
+    mostrar_poligonos: bool,
+) -> go.Figure:
+    """Constrói mapa interativo de fluxos O/D em Fortaleza usando MapLibre (Plotly) sem token."""
+    use_maplibre = hasattr(go, "Scattermap")
+    ScatterCls = go.Scattermap if use_maplibre else go.Scattermapbox
+    ChoroCls = go.Choroplethmap if use_maplibre else go.Choroplethmapbox
+
+    fig = go.Figure()
+
+    # Camada 0 (opcional): Polígonos de zoneamento de Fortaleza (Zonas_Vivo)
+    if mostrar_poligonos:
+        fort_feats = [
+            f for f in geojson_vivo.get("features", [])
+            if f.get("properties", {}).get("regiao") == "Fortaleza"
+        ]
+        fort_geo = {"type": "FeatureCollection", "features": fort_feats}
+        loc_ids = [f["properties"]["zona_vivo"] for f in fort_feats]
+        hover_labels = [f["properties"].get("rotulo", "") for f in fort_feats]
+        fig.add_trace(
+            ChoroCls(
+                geojson=fort_geo,
+                locations=loc_ids,
+                z=[1] * len(loc_ids),
+                featureidkey="properties.zona_vivo",
+                colorscale=[[0, "rgba(9, 29, 66, 0.06)"], [1, "rgba(9, 29, 66, 0.06)"]],
+                marker_line_color="rgba(9, 29, 66, 0.35)",
+                marker_line_width=0.9,
+                showscale=False,
+                text=hover_labels,
+                hovertemplate="<b>%{text}</b><extra>Zoneamento Urbano</extra>",
+                name="Polígonos Fortaleza",
+            )
+        )
+
+    # Filtragem dos fluxos exibidos
+    df_f = df_pares[df_pares[col_fluxo] > 0].copy()
+    if bairro_foco != "Todos os bairros":
+        df_f = df_f[(df_f["origem"] == bairro_foco) | (df_f["destino"] == bairro_foco)]
+    df_f = df_f.sort_values(col_fluxo, ascending=False).head(top_n_fluxos)
+
+    # Camada 1: Linhas de desejo (agrupadas em 3 faixas de intensidade para performance e clareza)
+    if not df_f.empty:
+        q1 = df_f[col_fluxo].quantile(0.50)
+        q2 = df_f[col_fluxo].quantile(0.82)
+        faixas = [
+            ("Fluxo Médio", df_f[df_f[col_fluxo] <= q1], "rgba(20, 50, 102, 0.42)", 1.6),
+            ("Fluxo Alto", df_f[(df_f[col_fluxo] > q1) & (df_f[col_fluxo] <= q2)], "rgba(240, 149, 16, 0.72)", 3.0),
+            ("Corredor Principal", df_f[df_f[col_fluxo] > q2], "rgba(220, 76, 24, 0.90)", 4.8),
+        ]
+        for label, sub, color, width in faixas:
+            if sub.empty:
+                continue
+            lats_line, lons_line, texts = [], [], []
+            for row in sub.itertuples(index=False):
+                # Curva suave (ponto médio levemente deslocado para distinguir ida e volta)
+                dlat = row.lat_d - row.lat_o
+                dlon = row.lon_d - row.lon_o
+                mid_lat = (row.lat_o + row.lat_d) / 2.0 + (-dlon * 0.08)
+                mid_lon = (row.lon_o + row.lon_d) / 2.0 + (dlat * 0.08)
+                val_f = getattr(row, col_fluxo)
+                tip = (
+                    f"<b>{row.origem} → {row.destino}</b><br>"
+                    f"Fluxo: {fmt_int(val_f)} viag/dia<br>"
+                    f"PASFOR Real: {fmt_int(row.real_pasfor)} | GoIA: {fmt_int(row.sintetico_goia)}<br>"
+                    f"Distância est.: {fmt_dec(row.dist_km, 1)} km | GEH: {fmt_dec(row.geh, 1)}"
+                )
+                lats_line.extend([row.lat_o, mid_lat, row.lat_d, None])
+                lons_line.extend([row.lon_o, mid_lon, row.lon_d, None])
+                texts.extend([tip, tip, tip, ""])
+            fig.add_trace(
+                ScatterCls(
+                    lat=lats_line,
+                    lon=lons_line,
+                    mode="lines",
+                    line=dict(width=width, color=color),
+                    text=texts,
+                    hoverinfo="text",
+                    name=label,
+                )
+            )
+
+    # Camada 2: Centróides dos bairros (tamanho = atração total, cor = Share POI %)
+    max_atr = max(float(df_zonas["atracao_sintetica_total"].max()), 1.0)
+    sizes = 9.0 + 23.0 * np.sqrt(df_zonas["atracao_sintetica_total"] / max_atr)
+    hover_nodes = [
+        (
+            f"<b>{r.bairro_nome}</b> ({r.regional})<br>"
+            f"População IBGE: {fmt_int(r.populacao_2010)}<br>"
+            f"Atração Sintética: {fmt_int(r.atracao_sintetica_total)} viag/dia<br>"
+            f"Atração PASFOR Real: {fmt_int(r.atracao_pasfor)} viag/dia<br>"
+            f"Peso POIs (Google): {fmt_dec(r.share_poi_pct, 1)}%"
+        )
+        for r in df_zonas.itertuples(index=False)
+    ]
+
+    fig.add_trace(
+        ScatterCls(
+            lat=df_zonas["lat"],
+            lon=df_zonas["lon"],
+            mode="markers+text" if len(df_zonas) <= 25 else "markers",
+            text=df_zonas["bairro_nome"] if len(df_zonas) <= 25 else None,
+            textposition="top center",
+            textfont=dict(size=10, color=GOIA_NAVY),
+            hovertext=hover_nodes,
+            hoverinfo="text",
+            marker=dict(
+                size=sizes,
+                color=df_zonas["share_poi_pct"],
+                colorscale=[
+                    [0.0, "#1E4B8F"],
+                    [0.45, "#2FA4A9"],
+                    [0.75, GOIA_GOLD],
+                    [1.0, "#D94E1F"],
+                ],
+                cmin=0,
+                cmax=85,
+                colorbar=dict(
+                    title="Share POIs (%)",
+                    thickness=14,
+                    len=0.65,
+                    x=1.01,
+                ),
+                opacity=0.92,
+            ),
+            name="Bairros / Polos",
+        )
+    )
+
+    center_lat = float(df_zonas["lat"].mean())
+    center_lon = float(df_zonas["lon"].mean())
+    zoom_val = 11.4 if len(df_zonas) <= 25 else 11.0
+
+    layout_kwargs = dict(
+        height=580,
+        margin=dict(l=0, r=0, t=8, b=0),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=0.01,
+            xanchor="left",
+            x=0.01,
+            bgcolor="rgba(255,255,255,0.90)",
+            bordercolor=GOIA_BORDER,
+            borderwidth=1,
+            font=dict(size=11, color=GOIA_NAVY),
+        ),
+    )
+    if use_maplibre:
+        layout_kwargs["map"] = dict(
+            style="carto-positron",
+            center=dict(lat=center_lat, lon=center_lon),
+            zoom=zoom_val,
+        )
+    else:
+        layout_kwargs["mapbox"] = dict(
+            style="carto-positron",
+            center=dict(lat=center_lat, lon=center_lon),
+            zoom=zoom_val,
+        )
+    fig.update_layout(**layout_kwargs)
+    return fig
+
+
+# ==========================================
+# CARREGAMENTO INICIAL
+# ==========================================
+df_bairros_all, df_od_pasfor_all, geojson_vivo, df_vivo_pares, df_vivo_perfil, df_vivo_temp, df_vivo_cent = get_bases()
+
+# Estado inicial do slider gamma (padrão seguro com pending_gamma antes do widget)
+if "gamma_slider" not in st.session_state:
+    st.session_state["gamma_slider"] = GAMMA_PILOTO_REF
+if "pending_gamma" in st.session_state:
+    st.session_state["gamma_slider"] = float(st.session_state.pop("pending_gamma"))
+
+# ==========================================
+# BARRA LATERAL (CONTROLES GOIA)
+# ==========================================
+with st.sidebar:
+    st.markdown(
+        f"""
+        <div style="padding:0.2rem 0 0.6rem 0;">
+            <span style="font-size:1.55rem;font-weight:900;letter-spacing:0.04em;color:#FFFFFF;">
+                Go<span style="color:{GOIA_GOLD};">IA</span>
+            </span>
+            <div style="font-size:0.75rem;color:#A9BCD8;margin-top:-2px;">
+                SAD-OD • Location Intelligence v0.3
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown("---")
+
+    st.subheader("🎯 Recorte Espacial")
+    escopo = st.selectbox(
+        "Abrangência em Fortaleza",
+        options=[
+            "Piloto 10 Bairros",
+            "Top 25 Polos",
+            "Top 50 Bairros",
+            "Toda Fortaleza (119 Bairros)",
+        ],
+        index=0,
+        help="Expanda do piloto calibrado (10 bairros) para todos os 119 bairros oficiais de Fortaleza.",
+    )
+
+    regionais_disp = sorted(df_bairros_all["regional"].unique().tolist())
+    regionais_sel = st.multiselect(
+        "Filtrar Regionais (opcional)",
+        options=regionais_disp,
+        default=[],
+        help="Deixe vazio para incluir todas as regionais do escopo escolhido.",
+    )
+
+    st.markdown("---")
+    st.subheader("⚙️ Calibração Gravitacional")
+
+    taxa_basal = st.slider(
+        "Taxa Basal Residencial (viag/hab)",
+        min_value=1.00,
+        max_value=2.50,
+        value=TAXA_BASAL_REF,
+        step=0.02,
+        help="Referência calibrada PASFOR Fortaleza: 1,46 viag/hab.",
+    )
+
+    gamma_val = st.slider(
+        "Atrito Espacial (γ)",
+        min_value=0.30,
+        max_value=2.20,
+        step=0.005,
+        key="gamma_slider",
+        help="Expoente da impedância viária F_ij = d_ij^(-γ). Referência piloto 10 bairros: 0,895.",
+    )
+
+    fator_circuidade = st.slider(
+        "Fator de Circuidade Viária",
+        min_value=1.10,
+        max_value=1.60,
+        value=CIRCUIDADE_REF,
+        step=0.05,
+    )
+
+    col_opt1, col_opt2 = st.columns(2)
+    with col_opt1:
+        if st.button("🎯 Otimizar γ", use_container_width=True, help="Encontra o γ que minimiza o RMSE neste recorte"):
+            g_opt, _ = otimizar_gamma(
+                df_bairros_all,
+                df_od_pasfor_all,
+                escopo=escopo,
+                fator_circuidade=fator_circuidade,
+                regionais_filtro=regionais_sel or None,
+            )
+            st.session_state["pending_gamma"] = g_opt
+            st.rerun()
+    with col_opt2:
+        if st.button("↩️ γ = 0,895", use_container_width=True, help="Restaura o γ de referência calibrado no piloto"):
+            st.session_state["pending_gamma"] = GAMMA_PILOTO_REF
+            st.rerun()
+
+    incluir_diagonal = st.checkbox("Incluir viagens intrabairro na matriz", value=True)
+    modo_sintetico = st.radio(
+        "Modo do Motor",
+        options=["Calibrado (Validação PASFOR)", "100% Sintético (Replicação Cidade)"],
+        index=0,
+        help=(
+            "Calibrado: valida a distribuição espacial Furness preservando a aderência do piloto. "
+            "100% Sintético: estima margens O/D exclusivamente a partir de IBGE + POIs (modo replicação)."
+        ),
+    )
+    modo_sintetico_puro = modo_sintetico.startswith("100%")
+
+    st.markdown("---")
+    st.caption(
+        "Arquitetura 100% replicável: **IBGE + POIs (Google Places) + Impedância Viária + Furness**."
+    )
+
+# ==========================================
+# EXECUÇÃO DA SIMULAÇÃO
+# ==========================================
+sim = run_simulacao_cached(
+    escopo=escopo,
+    taxa_basal=taxa_basal,
+    gamma=gamma_val,
+    fator_circuidade=fator_circuidade,
+    incluir_diagonal=incluir_diagonal,
+    modo_sintetico_puro=modo_sintetico_puro,
+    regionais_tuple=tuple(sorted(regionais_sel)),
+)
+
+df_zonas = sim["df_zonas"]
+if len(df_zonas) < 2:
+    st.warning(
+        "O filtro combinado de Escopo + Regionais retornou menos de 2 bairros. "
+        "Amplie o recorte ou remova o filtro de Regionais na barra lateral para calcular fluxos interbairros."
+    )
+    st.stop()
+
+mat_goia = sim["matriz_sintetica"]
+mat_pop = sim["matriz_so_ibge"]
+mat_real = sim["matriz_real_pasfor"]
+mat_dist = sim["matriz_distancias"]
+mh = sim["metricas_hibrido"]
+mp = sim["metricas_so_ibge"]
+df_pares = sim["df_pares"]
+
+reducao_rmse = (
+    (1.0 - mh["rmse"] / mp["rmse"]) * 100.0 if mp["rmse"] > 0 else 0.0
+)
+
+# ==========================================
+# CABEÇALHO EXECUTIVO GOIA
+# ==========================================
+st.markdown(
+    f"""
+    <div class="goia-hero">
+        <div class="goia-badge">GoIA • SAD-OD v0.3 • Piloto Expandido Fortaleza</div>
+        <h1>Sistema Analítico de Demanda Origem-Destino Sintética</h1>
+        <p>
+            Inteligência territorial replicável combinando <b>Censo IBGE</b>, <b>POIs (Google Places API)</b>,
+            <b>Impedância Viária</b> e <b>Balanceamento de Furness</b> — validada frente ao <b>PASFOR Domiciliar</b>
+            e triangulada com <b>Big Data Telefonia (Vivo)</b>.
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ==========================================
+# KPIs DINÂMICOS DO RECORTE
+# ==========================================
+k1, k2, k3, k4, k5 = st.columns(5)
+with k1:
+    st.metric(
+        "Bairros no Recorte",
+        f"{len(df_zonas)} bairros",
+        delta=f"{fmt_int(mh['n_pares'])} pares O/D",
+    )
+with k2:
+    st.metric(
+        "População Coberta (IBGE)",
+        fmt_int(df_zonas["populacao_2010"].sum()),
+        delta=f"{df_zonas['populacao_2010'].sum() / df_bairros_all['populacao_2010'].sum() * 100:.1f}% de Fortaleza",
+    )
+with k3:
+    st.metric(
+        "Viagens Atraídas (Dia Todo)",
+        fmt_int(df_zonas["atracao_pasfor"].sum()),
+        delta=f"Share POI médio: {fmt_dec(df_zonas['excedente_pois_calibrado'].sum() / max(df_zonas['atracao_sintetica_total'].sum(), 1) * 100, 1)}%",
+    )
+with k4:
+    st.metric(
+        "Aderência GoIA (R²)",
+        fmt_dec(mh["r2"], 4),
+        delta=f"Só IBGE: {fmt_dec(mp['r2'], 4)}",
+    )
+with k5:
+    st.metric(
+        "Erro Médio (RMSE)",
+        f"{fmt_int(mh['rmse'])} viag/par",
+        delta=f"-{fmt_dec(reducao_rmse, 1)}% vs. Só IBGE ({fmt_int(mp['rmse'])})",
+        delta_color="inverse" if reducao_rmse >= 0 else "normal",
+    )
+
+st.markdown("")
+
+# ==========================================
+# ABAS PRINCIPAIS
+# ==========================================
+tab_mapa, tab_bairros, tab_matriz, tab_triang, tab_metodo = st.tabs(
+    [
+        "🗺️ Mapa de Fluxos O/D",
+        "📌 Decomposição por Bairro",
+        "📊 Matriz O/D & Exportação",
+        "🔬 Validação & Triangulação (PASFOR × Vivo)",
+        "📋 Metodologia & Replicação",
+    ]
+)
+
+# ------------------------------------------
+# ABA 1: MAPA INTERATIVO DE FLUXOS
+# ------------------------------------------
+with tab_mapa:
+    st.subheader("Mapa Espacial de Corredores e Polos de Demanda — Fortaleza")
+    c_m1, c_m2, c_m3, c_m4 = st.columns([1.4, 1.3, 1.1, 0.9])
+    with c_m1:
+        fonte_mapa = st.selectbox(
+            "Fonte dos fluxos no mapa",
+            options=["Modelo Sintético GoIA (Furness)", "Gabarito Real PASFOR Domiciliar"],
+            index=0,
+        )
+    with c_m2:
+        opcoes_foco = ["Todos os bairros"] + df_zonas["bairro_nome"].tolist()
+        bairro_foco = st.selectbox(
+            "Isolar bacia de um bairro (ex.: polos de saúde/varejo)",
+            options=opcoes_foco,
+            index=0,
+        )
+    with c_m3:
+        max_fluxos = min(120, max(10, len(df_pares)))
+        default_fluxos = min(35 if bairro_foco == "Todos os bairros" else 20, max_fluxos)
+        top_n_fluxos = st.slider("Qtd. de corredores no mapa", 5, max_fluxos, default_fluxos, 5)
+    with c_m4:
+        mostrar_poligonos = st.checkbox("Polígonos Zonas_Vivo", value=True)
+
+    col_fluxo_mapa = "sintetico_goia" if fonte_mapa.startswith("Modelo") else "real_pasfor"
+
+    fig_mapa = build_mapa_fluxos(
+        df_zonas=df_zonas,
+        df_pares=df_pares,
+        geojson_vivo=geojson_vivo,
+        col_fluxo=col_fluxo_mapa,
+        top_n_fluxos=top_n_fluxos,
+        bairro_foco=bairro_foco,
+        mostrar_poligonos=mostrar_poligonos,
+    )
+    st.plotly_chart(fig_mapa, use_container_width=True)
+
+    st.markdown("#### Principais Corredores Interbairros no Recorte")
+    df_top_corr = df_pares.copy()
+    if bairro_foco != "Todos os bairros":
+        df_top_corr = df_top_corr[
+            (df_top_corr["origem"] == bairro_foco) | (df_top_corr["destino"] == bairro_foco)
+        ]
+    df_top_corr = df_top_corr.sort_values(col_fluxo_mapa, ascending=False).head(15)
+
+    st.dataframe(
+        df_top_corr[
+            [
+                "origem",
+                "destino",
+                "dist_km",
+                "sintetico_goia",
+                "real_pasfor",
+                "so_ibge",
+                "erro_abs",
+                "geh",
+            ]
+        ].rename(
+            columns={
+                "origem": "Origem",
+                "destino": "Destino",
+                "dist_km": "Dist. Viária (km)",
+                "sintetico_goia": "Sintético GoIA",
+                "real_pasfor": "Real PASFOR",
+                "so_ibge": "Só IBGE",
+                "erro_abs": "Erro Abs.",
+                "geh": "GEH",
+            }
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+# ------------------------------------------
+# ABA 2: DECOMPOSIÇÃO POR BAIRRO E REGIONAL
+# ------------------------------------------
+with tab_bairros:
+    st.subheader("Decomposição da Atração: População Residente (IBGE) vs. POIs (Google Places)")
+    st.markdown(
+        f"""
+        <div class="goia-callout">
+            <b>Insight Estrutural:</b> Em bairros residenciais (como <b>Barra do Ceará</b>, <b>Vila Velha</b> e <b>Mondubim</b>),
+            a taxa basal de <b>{fmt_dec(taxa_basal, 2)} viag/hab</b> explica quase toda a demanda. Já nos grandes polos econômicos
+            (<b>Centro</b>, <b>Aldeota</b>, <b>Fátima</b>, <b>Edson Queiroz</b> e <b>Parangaba</b>), os <b>POIs</b> respondem por 45% a 81%
+            das viagens atraídas.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    n_barras = min(25, len(df_zonas))
+    df_plot = df_zonas.sort_values("atracao_sintetica_total", ascending=False).head(n_barras)
+    df_plot = df_plot.sort_values("atracao_sintetica_total", ascending=True)
+
+    fig_dec = go.Figure()
+    fig_dec.add_trace(
+        go.Bar(
+            y=df_plot["bairro_nome"],
+            x=df_plot["base_demografica"],
+            name=f"Base Demográfica IBGE ({fmt_dec(taxa_basal, 2)} viag/hab)",
+            orientation="h",
+            marker_color=GOIA_NAVY,
+            hovertemplate="<b>%{y}</b><br>Base IBGE: %{x:,.0f} viag/dia<extra></extra>",
+        )
+    )
+    fig_dec.add_trace(
+        go.Bar(
+            y=df_plot["bairro_nome"],
+            x=df_plot["excedente_pois_calibrado"],
+            name="Excedente Explicado por POIs (Google Places)",
+            orientation="h",
+            marker_color=GOIA_GOLD,
+            hovertemplate="<b>%{y}</b><br>Excedente POIs: %{x:,.0f} viag/dia<extra></extra>",
+        )
+    )
+    fig_dec.update_layout(
+        barmode="stack",
+        height=max(420, n_barras * 24 + 90),
+        xaxis_title="Viagens Atraídas Estimadas (Dia Todo)",
+        yaxis_title="",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        plot_bgcolor="#FFFFFF",
+        paper_bgcolor="#FFFFFF",
+        margin=dict(l=10, r=20, t=40, b=40),
+        xaxis=dict(gridcolor="#E9EEF5"),
+    )
+    st.plotly_chart(fig_dec, use_container_width=True)
+
+    # Consolidação por Regional Administrativa
+    st.markdown("#### Consolidação por Secretaria Executiva Regional (SER)")
+    df_reg = (
+        df_zonas.groupby("regional", as_index=False)
+        .agg(
+            bairros=("bairro_nome", "count"),
+            populacao=("populacao_2010", "sum"),
+            base_ibge=("base_demografica", "sum"),
+            excedente_pois=("excedente_pois_calibrado", "sum"),
+            atracao_pasfor=("atracao_pasfor", "sum"),
+        )
+        .sort_values("atracao_pasfor", ascending=False)
+    )
+    df_reg["share_poi_pct"] = (
+        df_reg["excedente_pois"] / (df_reg["base_ibge"] + df_reg["excedente_pois"]).replace(0, np.nan) * 100
+    ).fillna(0).round(1)
+
+    c_r1, c_r2 = st.columns([1.2, 1.0])
+    with c_r1:
+        fig_reg = go.Figure()
+        fig_reg.add_trace(go.Bar(x=df_reg["regional"], y=df_reg["base_ibge"], name="Base IBGE", marker_color=GOIA_NAVY))
+        fig_reg.add_trace(go.Bar(x=df_reg["regional"], y=df_reg["excedente_pois"], name="Excedente POIs", marker_color=GOIA_GOLD))
+        fig_reg.update_layout(
+            barmode="stack",
+            height=340,
+            yaxis_title="Viagens Atraídas/Dia",
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", y=1.12, x=0),
+            margin=dict(l=10, r=10, t=35, b=20),
+        )
+        st.plotly_chart(fig_reg, use_container_width=True)
+    with c_r2:
+        st.dataframe(
+            df_reg.rename(
+                columns={
+                    "regional": "Regional",
+                    "bairros": "Bairros",
+                    "populacao": "População",
+                    "base_ibge": "Base IBGE",
+                    "excedente_pois": "Excedente POIs",
+                    "atracao_pasfor": "Real PASFOR",
+                    "share_poi_pct": "Share POI (%)",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    with st.expander(f"📋 Ver tabela completa dos {len(df_zonas)} bairros no recorte"):
+        st.dataframe(
+            df_zonas[
+                [
+                    "bairro_nome",
+                    "regional",
+                    "qtd_zonas_pasfor",
+                    "populacao_2010",
+                    "base_demografica",
+                    "excedente_pois_calibrado",
+                    "atracao_sintetica_total",
+                    "atracao_pasfor",
+                    "share_poi_pct",
+                ]
+            ].rename(
+                columns={
+                    "bairro_nome": "Bairro",
+                    "regional": "Regional",
+                    "qtd_zonas_pasfor": "Zonas PASFOR",
+                    "populacao_2010": "População IBGE",
+                    "base_demografica": "Base IBGE",
+                    "excedente_pois_calibrado": "Excedente POIs",
+                    "atracao_sintetica_total": "Atração Sintética",
+                    "atracao_pasfor": "Real PASFOR",
+                    "share_poi_pct": "Share POI (%)",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+# ------------------------------------------
+# ABA 3: MATRIZ O/D E EXPORTAÇÃO
+# ------------------------------------------
+with tab_matriz:
+    st.subheader("Matriz Origem-Destino (Viagens/Dia)")
+    cm1, cm2 = st.columns([1.4, 1.0])
+    with cm1:
+        tipo_matriz = st.selectbox(
+            "Matriz exibida",
+            options=[
+                "Matriz Sintética GoIA (IBGE + POIs + Furness)",
+                "Matriz Real PASFOR Domiciliar (Ground Truth)",
+                "Baseline Só População IBGE (Sem POIs)",
+                "Resíduos (Sintético GoIA − Real PASFOR)",
+                "Matriz de Distâncias Viárias Estimadas (km)",
+            ],
+        )
+    with cm2:
+        if len(df_zonas) > 10:
+            limite_vis = st.slider(
+                "Dimensão exibida na tela (Top N×N)",
+                min_value=10,
+                max_value=min(25, len(df_zonas)),
+                value=min(15, len(df_zonas)),
+                help="A visualização tabular exibe até 25×25 para fluidez; os botões abaixo exportam a matriz completa.",
+            )
+        else:
+            limite_vis = len(df_zonas)
+            st.info(f"Exibindo todos os **{limite_vis}×{limite_vis}** bairros do recorte.")
+
+    if tipo_matriz.startswith("Matriz Sintética"):
+        mat_alvo, cmap_use, fmt_str = mat_goia, "Blues", "{:,.0f}"
+    elif tipo_matriz.startswith("Matriz Real"):
+        mat_alvo, cmap_use, fmt_str = mat_real, "Greens", "{:,.0f}"
+    elif tipo_matriz.startswith("Baseline"):
+        mat_alvo, cmap_use, fmt_str = mat_pop, "Oranges", "{:,.0f}"
+    elif tipo_matriz.startswith("Resíduos"):
+        mat_alvo, cmap_use, fmt_str = (mat_goia - mat_real), "RdBu", "{:+,.0f}"
+    else:
+        mat_alvo, cmap_use, fmt_str = mat_dist, "YlGnBu", "{:.2f}"
+
+    mat_vis = mat_alvo.iloc[:limite_vis, :limite_vis]
+    st.caption(
+        f"Exibindo **{mat_vis.shape[0]}×{mat_vis.shape[1]}** de **{mat_alvo.shape[0]}×{mat_alvo.shape[1]}** bairros "
+        f"| Parâmetros ativos: `taxa_basal = {fmt_dec(taxa_basal, 2)}`, `γ = {fmt_dec(gamma_val, 3)}`, `circuidade = {fmt_dec(fator_circuidade, 2)}`."
+    )
+    st.dataframe(
+        mat_vis.style.background_gradient(cmap=cmap_use, axis=None).format(fmt_str),
+        use_container_width=True,
+    )
+
+    dl1, dl2, dl3 = st.columns(3)
+    with dl1:
+        st.download_button(
+            label=f"📥 Baixar Matriz Sintética Completa ({mat_goia.shape[0]}×{mat_goia.shape[1]} CSV)",
+            data=mat_goia.to_csv().encode("utf-8-sig"),
+            file_name=f"GoIA_Matriz_OD_Sintetica_{mat_goia.shape[0]}_Bairros.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    with dl2:
+        st.download_button(
+            label=f"📥 Baixar Pares O/D Comparativos ({len(df_pares)} pares CSV)",
+            data=df_pares.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"GoIA_Pares_OD_Validacao_{mat_goia.shape[0]}_Bairros.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    with dl3:
+        st.download_button(
+            label="📥 Baixar Base de Bairros Georreferenciada (.CSV)",
+            data=df_zonas.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"GoIA_Bairros_Fortaleza_{len(df_zonas)}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+# ------------------------------------------
+# ABA 4: VALIDAÇÃO E TRIANGULAÇÃO
+# ------------------------------------------
+with tab_triang:
+    st.subheader("1. Validação Estatística: Modelo Híbrido GoIA vs. Só IBGE (Ground Truth PASFOR)")
+
+    v_col1, v_col2 = st.columns([1.45, 1.0])
+    with v_col1:
+        df_scat = df_pares.copy()
+        if len(df_scat) > 2500:
+            # Amostragem estratificada preservando todos os maiores pares + amostra dos demais
+            top_part = df_scat.head(800)
+            rest_part = df_scat.iloc[800:].sample(n=1700, random_state=42)
+            df_scat = pd.concat([top_part, rest_part], ignore_index=True)
+
+        max_axis = float(max(df_scat["real_pasfor"].max(), df_scat["sintetico_goia"].max(), 100.0)) * 1.06
+
+        fig_sc = go.Figure()
+        fig_sc.add_trace(
+            go.Scatter(
+                x=df_scat["real_pasfor"],
+                y=df_scat["so_ibge"],
+                mode="markers",
+                name=f"Só População IBGE (R² = {fmt_dec(mp['r2'], 4)})",
+                marker=dict(color="rgba(180, 70, 70, 0.38)", size=6, symbol="x"),
+                text=df_scat["origem"] + " → " + df_scat["destino"],
+                hovertemplate="<b>%{text}</b><br>PASFOR Real: %{x:,.0f}<br>Só IBGE: %{y:,.0f}<extra></extra>",
+            )
+        )
+        fig_sc.add_trace(
+            go.Scatter(
+                x=df_scat["real_pasfor"],
+                y=df_scat["sintetico_goia"],
+                mode="markers",
+                name=f"GoIA Híbrido IBGE+POIs (R² = {fmt_dec(mh['r2'], 4)})",
+                marker=dict(color=GOIA_NAVY, size=7, opacity=0.78, line=dict(width=0.6, color=GOIA_GOLD)),
+                text=df_scat["origem"] + " → " + df_scat["destino"],
+                hovertemplate="<b>%{text}</b><br>PASFOR Real: %{x:,.0f}<br>GoIA Sintético: %{y:,.0f}<extra></extra>",
+            )
+        )
+        fig_sc.add_trace(
+            go.Scatter(
+                x=[0, max_axis],
+                y=[0, max_axis],
+                mode="lines",
+                name="Aderência Perfeita (1:1)",
+                line=dict(color=GOIA_GOLD, width=2, dash="dash"),
+            )
+        )
+        fig_sc.update_layout(
+            height=430,
+            xaxis_title="Fluxo Observado — PASFOR Domiciliar (viagens/dia)",
+            yaxis_title="Fluxo Estimado pelo Modelo (viagens/dia)",
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+            margin=dict(l=10, r=10, t=40, b=40),
+            xaxis=dict(range=[0, max_axis], gridcolor="#E9EEF5"),
+            yaxis=dict(range=[0, max_axis], gridcolor="#E9EEF5"),
+        )
+        st.plotly_chart(fig_sc, use_container_width=True)
+
+    with v_col2:
+        st.markdown("#### Scorecard de Engenharia de Transportes")
+        df_score = pd.DataFrame(
+            {
+                "Indicador": [
+                    "Coeficiente de Determinação (R²)",
+                    "Correlação de Spearman (ρ)",
+                    "RMSE (viagens/par)",
+                    "MAE (viagens/par)",
+                    "Pares com GEH < 5 (%)",
+                    "Pares com GEH < 10 (%)",
+                ],
+                "GoIA (IBGE + POIs)": [
+                    fmt_dec(mh["r2"], 4),
+                    fmt_dec(mh["spearman"], 4),
+                    fmt_dec(mh["rmse"], 1),
+                    fmt_dec(mh["mae"], 1),
+                    f"{fmt_dec(mh['geh_lt_5_pct'], 1)}%",
+                    f"{fmt_dec(mh['geh_lt_10_pct'], 1)}%",
+                ],
+                "Só População IBGE": [
+                    fmt_dec(mp["r2"], 4),
+                    fmt_dec(mp["spearman"], 4),
+                    fmt_dec(mp["rmse"], 1),
+                    fmt_dec(mp["mae"], 1),
+                    f"{fmt_dec(mp['geh_lt_5_pct'], 1)}%",
+                    f"{fmt_dec(mp['geh_lt_10_pct'], 1)}%",
+                ],
+            }
+        )
+        st.dataframe(df_score, use_container_width=True, hide_index=True)
+
+        st.markdown(
+            f"""
+            <div class="goia-callout">
+                <b>Ganho de Precisão:</b> A inclusão da camada de <b>POIs</b> reduz o RMSE em
+                <b>{fmt_dec(reducao_rmse, 1)}%</b> frente ao modelo puramente demográfico (IBGE) nos
+                <b>{fmt_int(mh['n_pares'])} pares</b> do recorte <b>{escopo}</b>.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("---")
+    st.subheader("2. Triangulação com Big Data de Telefonia (Vivo — 269,7 Mi viagens | Abril–Maio)")
+
+    f_t1, f_t2 = st.columns(2)
+    with f_t1:
+        filtro_dia = st.selectbox("Tipo de Dia (Telefonia Vivo)", ["Todos", "Semana", "Fim de Semana"])
+    with f_t2:
+        filtro_per = st.selectbox("Período do Dia (Telefonia Vivo)", ["Todos", "Pico manha", "Entre picos", "Pico tarde", "Noite"])
+
+    df_vt = df_vivo_temp.copy()
+    if filtro_dia != "Todos":
+        df_vt = df_vt[df_vt["tipo_dia"] == filtro_dia]
+    if filtro_per != "Todos":
+        df_vt = df_vt[df_vt["periodo"] == filtro_per]
+
+    df_vt_classe = df_vt[df_vt["dimensao"] == "classe"]
+    df_vt_motivo = df_vt[df_vt["dimensao"] == "motivo"]
+
+    tv1, tv2, tv3 = st.columns(3)
+    with tv1:
+        st.metric("Volume Vivo no Filtro (Abr–Mai)", f"{df_vt_classe['viagens'].sum() / 1e6:.2f} Mi".replace(".", ","))
+    with tv2:
+        tot_mot = max(df_vt_motivo["viagens"].sum(), 1.0)
+        pct_outros = df_vt_motivo.loc[df_vt_motivo["categoria"] == "Outros", "viagens"].sum() / tot_mot * 100
+        st.metric("Motivo 'Outros' (Comércio/POIs)", f"{fmt_dec(pct_outros, 1)}%", delta="Valida peso dos POIs")
+    with tv3:
+        st.metric("Média Diária Estimada (61 dias)", f"{fmt_int(df_vt_classe['viagens'].sum() / DIAS_BASE_VIVO)} viag/dia")
+
+    ch1, ch2, ch3 = st.columns(3)
+
+    with ch1:
+        # Pulso temporal: Semana vs Fim de Semana por período
+        ordem_p = ["Pico manha", "Entre picos", "Pico tarde", "Noite"]
+        df_pulso = (
+            df_vivo_temp[df_vivo_temp["dimensao"] == "classe"]
+            .groupby(["periodo", "tipo_dia"], as_index=False)["viagens"]
+            .sum()
+        )
+        df_pulso["viagens_mi"] = df_pulso["viagens"] / 1e6
+        df_pulso["periodo"] = pd.Categorical(df_pulso["periodo"], categories=ordem_p, ordered=True)
+        df_pulso = df_pulso.sort_values("periodo")
+        fig_pulso = px.bar(
+            df_pulso,
+            x="periodo",
+            y="viagens_mi",
+            color="tipo_dia",
+            barmode="group",
+            color_discrete_map={"Semana": GOIA_NAVY, "Fim de Semana": GOIA_GOLD},
+            labels={"periodo": "Período", "viagens_mi": "Viagens (Milhões)", "tipo_dia": "Tipo de Dia"},
+            title="Pulso Temporal — Telefonia Vivo",
+        )
+        fig_pulso.update_layout(
+            height=340,
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", y=1.12, x=0),
+            margin=dict(l=10, r=10, t=50, b=20),
+        )
+        st.plotly_chart(fig_pulso, use_container_width=True)
+
+    with ch2:
+        # Motivos e Classes
+        df_m_agg = df_vt_motivo.groupby("categoria", as_index=False)["viagens"].sum()
+        df_m_agg["label"] = df_m_agg["categoria"].map(
+            {"Outros": "Outros (Comércio/Serviços/POIs)", "casa": "Retorno à Casa", "trabalho": "Trabalho"}
+        ).fillna(df_m_agg["categoria"])
+        fig_mot = px.pie(
+            df_m_agg,
+            values="viagens",
+            names="label",
+            hole=0.52,
+            color_discrete_sequence=[GOIA_GOLD, GOIA_NAVY, GOIA_TEAL],
+            title="Composição por Motivo (Telefonia)",
+        )
+        fig_mot.update_layout(
+            height=340,
+            paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", y=-0.15, x=0),
+            margin=dict(l=10, r=10, t=50, b=30),
+        )
+        st.plotly_chart(fig_mot, use_container_width=True)
+
+    with ch3:
+        # Curva de Concentração Espacial (Triangulação das 3 bases!)
+        c_pasfor = calcular_curva_concentracao(df_bairros_all["atracao_pasfor"].to_numpy())
+        c_sint = calcular_curva_concentracao(
+            (df_bairros_all["populacao_2010"] * taxa_basal + df_bairros_all["excedente_pois_calibrado"]).to_numpy()
+        )
+        c_vivo = calcular_curva_concentracao(df_vivo_perfil["atracao_total"].to_numpy())
+
+        fig_conc = go.Figure()
+        fig_conc.add_trace(
+            go.Scatter(
+                x=c_pasfor["pct_zonas"],
+                y=c_pasfor["pct_viagens"],
+                mode="lines",
+                name="PASFOR Domiciliar (119 bairros)",
+                line=dict(color=GOIA_TEAL, width=2.5),
+            )
+        )
+        fig_conc.add_trace(
+            go.Scatter(
+                x=c_sint["pct_zonas"],
+                y=c_sint["pct_viagens"],
+                mode="lines",
+                name="Sintético GoIA (IBGE + POIs)",
+                line=dict(color=GOIA_NAVY, width=2.5, dash="dot"),
+            )
+        )
+        fig_conc.add_trace(
+            go.Scatter(
+                x=c_vivo["pct_zonas"],
+                y=c_vivo["pct_viagens"],
+                mode="lines",
+                name="Telefonia Vivo (138 zonas)",
+                line=dict(color=GOIA_GOLD, width=2.5),
+            )
+        )
+        fig_conc.add_trace(
+            go.Scatter(
+                x=[0, 100],
+                y=[0, 100],
+                mode="lines",
+                name="Uniformidade",
+                line=dict(color="#BCC6D6", width=1.2, dash="dash"),
+            )
+        )
+        fig_conc.update_layout(
+            title="Triangulação: Curva de Concentração Espacial",
+            xaxis_title="Top % das Zonas / Bairros",
+            yaxis_title="% Acumulada das Viagens Atraídas",
+            height=340,
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", y=-0.28, x=0, font=dict(size=10)),
+            margin=dict(l=10, r=10, t=50, b=55),
+        )
+        st.plotly_chart(fig_conc, use_container_width=True)
+
+    # Perfil socioeconômico (Classes A, B, C, DE)
+    df_c_agg = df_vt_classe.groupby("categoria", as_index=False)["viagens"].sum()
+    ordem_c = ["A", "B", "C", "DE"]
+    df_c_agg["categoria"] = pd.Categorical(df_c_agg["categoria"], categories=ordem_c, ordered=True)
+    df_c_agg = df_c_agg.sort_values("categoria")
+    df_c_agg["pct"] = df_c_agg["viagens"] / max(df_c_agg["viagens"].sum(), 1.0) * 100
+
+    fig_cls = px.bar(
+        df_c_agg,
+        x="categoria",
+        y="pct",
+        text=df_c_agg["pct"].map(lambda v: f"{v:.1f}%"),
+        color="categoria",
+        color_discrete_sequence=[GOIA_GOLD, GOIA_TEAL, GOIA_NAVY, "#4A6FA5"],
+        labels={"categoria": "Classe Socioeconômica (Vivo)", "pct": "Participação (%)"},
+        title="Distribuição das Viagens por Classe Socioeconômica (Big Data Telefonia Vivo)",
+    )
+    fig_cls.update_layout(
+        height=270,
+        showlegend=False,
+        plot_bgcolor="#FFFFFF",
+        paper_bgcolor="#FFFFFF",
+        margin=dict(l=10, r=10, t=42, b=20),
+    )
+    st.plotly_chart(fig_cls, use_container_width=True)
+
+    # Nota técnica transparente sobre De-Para 131 vs 138 zonas + Upload opcional
+    st.markdown(
+        """
+        <div class="goia-callout-warn">
+            <b>Auditoria Técnica de Zoneamento (Zonas_Vivo 131 vs. Base Telefonia 138):</b>
+            A verificação espacial identificou que o shapefile <code>Zonas_Vivo.shp</code> disponível possui
+            <b>131 polígonos</b> (<code>zona_nova</code> 1–131), enquanto as planilhas
+            <code>OD_Fortaleza_Abril-Maio</code> trazem <b>138 zonas</b> com numeração distinta (confirmado pelo
+            teste de decaimento gravitacional por distância). Por rigor metodológico, o cruzamento direto zona-a-zona
+            com Telefonia não é forçado sem o dicionário oficial de-para das 138 zonas.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.expander("🔌 Plug-in: Carregar Tabela De-Para Oficial (138 Zonas Vivo → Bairros Fortaleza)"):
+        st.caption(
+            "Envie um CSV com as colunas `zona_vivo` (1 a 138) e `bairro_pasfor` para habilitar imediatamente "
+            "a correlação direta par-a-par entre **Telefonia Vivo**, **PASFOR Domiciliar** e **Sintético GoIA**."
+        )
+        up_depara = st.file_uploader("Upload CSV De-Para (zona_vivo, bairro_pasfor)", type=["csv"])
+        if up_depara is not None:
+            try:
+                df_dp = pd.read_csv(up_depara)
+                if {"zona_vivo", "bairro_pasfor"}.issubset(df_dp.columns):
+                    df_join = (
+                        df_dp.merge(df_vivo_perfil, on="zona_vivo", how="inner")
+                        .groupby("bairro_pasfor", as_index=False)["atracao_total"]
+                        .sum()
+                        .merge(
+                            df_bairros_all[["bairro_pasfor", "bairro_nome", "atracao_pasfor", "excedente_pois_calibrado", "populacao_2010"]],
+                            on="bairro_pasfor",
+                            how="inner",
+                        )
+                    )
+                    df_join["vivo_diario"] = df_join["atracao_total"] / DIAS_BASE_VIVO
+                    df_join["sintetico_goia"] = df_join["populacao_2010"] * taxa_basal + df_join["excedente_pois_calibrado"]
+                    r2_v_p = np.corrcoef(df_join["atracao_pasfor"], df_join["vivo_diario"])[0, 1] ** 2
+                    r2_v_g = np.corrcoef(df_join["sintetico_goia"], df_join["vivo_diario"])[0, 1] ** 2
+                    st.success(
+                        f"De-Para aplicado em {len(df_join)} bairros! "
+                        f"R² (Vivo × PASFOR) = {fmt_dec(r2_v_p, 4)} | R² (Vivo × GoIA Sintético) = {fmt_dec(r2_v_g, 4)}"
+                    )
+                    st.dataframe(df_join[["bairro_nome", "atracao_pasfor", "sintetico_goia", "vivo_diario"]], use_container_width=True)
+                else:
+                    st.error("O CSV precisa conter as colunas `zona_vivo` e `bairro_pasfor`.")
+            except Exception as exc:
+                st.error(f"Erro ao ler arquivo de-para: {exc}")
+
+# ------------------------------------------
+# ABA 5: METODOLOGIA E REPLICAÇÃO
+# ------------------------------------------
+with tab_metodo:
+    st.subheader("Arquitetura Metodológica Replicável — GoIA / SAD-OD")
+    st.markdown(
+        """
+        A plataforma **GoIA / SAD-OD** foi projetada para ser **100% replicável em qualquer cidade brasileira**,
+        sem depender de bases proprietárias locais (como consumo elétrico ou contratos milionários de telefonia):
+        """
+    )
+
+    m1, m2 = st.columns(2)
+    with m1:
+        st.markdown(
+            """
+            #### 4 Camadas do Motor Sintético
+            1. **Geração Basal (IBGE / Censo):** Produção residencial sistemática proporcional à população residente
+               (`~1,46 viagens/habitante` calibrado em bairros predominantemente residenciais).
+            2. **Potencial de Atração (Google Places API — POIs):** Excedente de atração explicado pela densidade de
+               estabelecimentos comerciais, serviços, saúde, ensino e terminais.
+            3. **Impedância Viária (Routes / Distance Matrix API):** Resistência espacial entre zonas
+               ponderada por distância/tempo real (no piloto, Haversine × circuidade `1,30`).
+            4. **Balanceamento Matricial (Furness / IPF):** Modelo gravitacional duplamente restrito que garante
+               conservação de fluxos ($\\sum_j T_{ij} = O_i$ e $\\sum_i T_{ij} = D_j$).
+            """
+        )
+    with m2:
+        st.markdown("#### Formulação Matemática Calibrada")
+        st.latex(r"A_j = \alpha \cdot \text{Pop}_j + \sum_{k} \beta_k \cdot \text{POI}_{j,k}")
+        st.latex(r"T_{ij} = a_i \, O_i \, b_j \, D_j \, d_{ij}^{-\gamma}")
+        st.markdown(
+            """
+            - **Parâmetros de Referência (Fortaleza / PASFOR):**
+              - $\\alpha = 1{,}46$ viagens/habitante
+              - $\\gamma = 0{,}895$ (Piloto 10 bairros: **$R^2 = 0{,}8233$** | RMSE = **1.108** vs. **3.123** só IBGE)
+              - Em escala micro-urbana (**119 bairros / 14.042 pares**), o atrito ótimo sobe para $\\gamma \\approx 1{,}45$–$1{,}55$,
+                capturando a maior fricção dos deslocamentos curtos entre zonas menores.
+            """
+        )
+
+    st.markdown("---")
+    st.markdown("#### Aplicações Multissetoriais (Location Intelligence)")
+    s1, s2, s3 = st.columns(3)
+    with s1:
+        st.info("**🏥 Saúde:** Áreas de influência hospitalar (ex.: IJF Fortaleza), tempo de resposta e demanda por turno.")
+    with s2:
+        st.info("**🎓 Educação:** Bacias de captação escolar/universitária e corredores de transporte estudantil.")
+    with s3:
+        st.info("**🏢 Varejo & Imobiliário:** Vazios urbanos, demanda latente, vocação comercial e análise de ponto.")
+
+st.markdown("---")
+st.caption(
+    "💡 GoIA — Tecnologia Aplicada à Gestão | SAD-OD v0.3 (Fortaleza Completo: 119 Bairros PASFOR + Zonas_Vivo + Big Data Telefonia)"
+)

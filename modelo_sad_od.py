@@ -276,21 +276,33 @@ def simular_od_fortaleza(
     incluir_diagonal: bool = True,
     modo_sintetico_puro: bool = False,
     regionais_filtro: Optional[List[str]] = None,
+    matriz_impedancia_custom: Optional[np.ndarray] = None,
+    score_pois_custom: Optional[np.ndarray] = None,
+    rotulo_impedancia: str = "Haversine × Circuidade (km)",
 ) -> Dict[str, Any]:
     """
     Executa a simulação completa do motor GoIA SAD-OD para o escopo escolhido em Fortaleza,
     retornando matrizes sintéticas, baseline só IBGE, gabarito PASFOR, métricas e tabela de pares.
+    Aceita matriz de impedância real da Google Routes API (distância km ou tempo min) e
+    scores reais de POIs da Google Places API (New).
     """
     df_sub = selecionar_bairros_escopo(df_bairros, escopo=escopo, regionais_filtro=regionais_filtro)
     n = len(df_sub)
     nomes = df_sub["bairro_nome"].tolist()
 
     # Camada 1 & 2: Decomposição Demográfica (IBGE) + POIs (Google Places)
+    if score_pois_custom is not None and len(score_pois_custom) == n:
+        excedente_pois_vec = np.maximum(0.0, np.asarray(score_pois_custom, dtype=float))
+        df_sub["excedente_pois_ativo"] = np.round(excedente_pois_vec, 1)
+    else:
+        excedente_pois_vec = df_sub["excedente_pois_calibrado"].to_numpy(dtype=float)
+        df_sub["excedente_pois_ativo"] = excedente_pois_vec
+
     df_sub["base_demografica"] = (df_sub["populacao_2010"] * taxa_basal).round(0)
-    df_sub["atracao_sintetica_total"] = df_sub["base_demografica"] + df_sub["excedente_pois_calibrado"]
+    df_sub["atracao_sintetica_total"] = df_sub["base_demografica"] + df_sub["excedente_pois_ativo"]
     df_sub["share_poi_pct"] = np.where(
         df_sub["atracao_sintetica_total"] > 0,
-        (df_sub["excedente_pois_calibrado"] / df_sub["atracao_sintetica_total"] * 100.0).clip(0.0, 100.0),
+        (df_sub["excedente_pois_ativo"] / df_sub["atracao_sintetica_total"] * 100.0).clip(0.0, 100.0),
         0.0,
     ).round(1)
 
@@ -304,12 +316,15 @@ def simular_od_fortaleza(
     D_real_inter = mat_real_inter.sum(axis=0)
     total_inter = float(O_real_inter.sum())
 
-    # Camada 3: Matriz de Impedância Viária
-    dist_mat = calcular_matriz_distancia_vetorizada(
-        df_sub["lat"].to_numpy(),
-        df_sub["lon"].to_numpy(),
-        fator_circuidade=fator_circuidade,
-    )
+    # Camada 3: Matriz de Impedância Viária (Haversine ou Google Routes API real)
+    if matriz_impedancia_custom is not None and matriz_impedancia_custom.shape == (n, n):
+        dist_mat = np.maximum(np.asarray(matriz_impedancia_custom, dtype=float), 0.3)
+    else:
+        dist_mat = calcular_matriz_distancia_vetorizada(
+            df_sub["lat"].to_numpy(),
+            df_sub["lon"].to_numpy(),
+            fator_circuidade=fator_circuidade,
+        )
     F_mat = np.where(np.eye(n) == 1, 0.0, dist_mat ** (-gamma))
 
     # Camada 4: Vetores de Geração (O) e Atração (D)
@@ -318,9 +333,10 @@ def simular_od_fortaleza(
     atr_atual = df_sub["atracao_sintetica_total"].to_numpy(dtype=float)
     fator_escala_basal = np.where(atr_ref > 0, atr_atual / atr_ref, 1.0)
 
-    if modo_sintetico_puro:
-        # Projeção 100% sintética (como em uma cidade sem pesquisa OD prévia):
-        # Geração e atração interbairros derivadas diretamente de IBGE + POIs
+    usar_sintetico_total = modo_sintetico_puro or (score_pois_custom is not None and len(score_pois_custom) == n)
+
+    if usar_sintetico_total:
+        # Projeção sintética (usa diretamente IBGE + POIs reais da Google Places API)
         O_sint_raw = atr_atual * 0.55
         D_sint_raw = atr_atual * 0.55
         if total_inter > 0 and O_sint_raw.sum() > 0:
@@ -418,6 +434,7 @@ def simular_od_fortaleza(
         "metricas_hibrido": metricas_hibrido,
         "metricas_so_ibge": metricas_so_ibge,
         "df_pares": df_pares,
+        "rotulo_impedancia": rotulo_impedancia,
     }
 
 
@@ -427,6 +444,7 @@ def otimizar_gamma(
     escopo: str = "Piloto 10 Bairros",
     fator_circuidade: float = CIRCUIDADE_REF,
     regionais_filtro: Optional[List[str]] = None,
+    matriz_impedancia_custom: Optional[np.ndarray] = None,
 ) -> Tuple[float, float]:
     """Encontra o fator de atrito espacial γ que minimiza o RMSE frente ao PASFOR."""
     df_sub = selecionar_bairros_escopo(df_bairros, escopo=escopo, regionais_filtro=regionais_filtro)
@@ -438,11 +456,14 @@ def otimizar_gamma(
     np.fill_diagonal(mat_real, 0.0)
     O_inter = mat_real.sum(axis=1)
     D_inter = mat_real.sum(axis=0)
-    dist_mat = calcular_matriz_distancia_vetorizada(
-        df_sub["lat"].to_numpy(),
-        df_sub["lon"].to_numpy(),
-        fator_circuidade=fator_circuidade,
-    )
+    if matriz_impedancia_custom is not None and matriz_impedancia_custom.shape == (n, n):
+        dist_mat = np.maximum(np.asarray(matriz_impedancia_custom, dtype=float), 0.3)
+    else:
+        dist_mat = calcular_matriz_distancia_vetorizada(
+            df_sub["lat"].to_numpy(),
+            df_sub["lon"].to_numpy(),
+            fator_circuidade=fator_circuidade,
+        )
     mask = ~np.eye(n, dtype=bool)
     y_true = mat_real[mask]
 
@@ -451,12 +472,122 @@ def otimizar_gamma(
         T = rodar_furness(O_inter, D_inter, F, max_iter=60)
         return float(np.sqrt(np.mean((y_true - T[mask]) ** 2)))
 
-    res = minimize_scalar(objetivo, bounds=(0.30, 2.20), method="bounded")
+    res = minimize_scalar(objetivo, bounds=(0.30, 2.50), method="bounded")
     gamma_opt = float(np.round(res.x, 3))
     F_opt = np.where(np.eye(n) == 1, 0.0, dist_mat ** (-gamma_opt))
     T_opt = rodar_furness(O_inter, D_inter, F_opt, max_iter=100)
     r2_opt = float(np.corrcoef(y_true, T_opt[mask])[0, 1] ** 2)
     return gamma_opt, r2_opt
+
+
+# ==========================================
+# 4. REPLICAÇÃO MULTI-CIDADE (QUALQUER MUNICÍPIO)
+# ==========================================
+
+def carregar_template_juazeiro_do_norte() -> pd.DataFrame:
+    """
+    Template de demonstração (Juazeiro do Norte — CE, 8 bairros estratégicos) para testar
+    a replicação imediata da metodologia GoIA SAD-OD em qualquer cidade brasileira.
+    """
+    return pd.DataFrame(
+        [
+            {"zona": "Centro", "populacao": 14800, "lat": -7.2044, "lon": -39.3155},
+            {"zona": "Lagoa Seca", "populacao": 18200, "lat": -7.2355, "lon": -39.3228},
+            {"zona": "Triângulo", "populacao": 16500, "lat": -7.2248, "lon": -39.3275},
+            {"zona": "Pirajá", "populacao": 22400, "lat": -7.2215, "lon": -39.3130},
+            {"zona": "Salesianos", "populacao": 19100, "lat": -7.2078, "lon": -39.3260},
+            {"zona": "Tiradentes", "populacao": 21600, "lat": -7.2305, "lon": -39.2980},
+            {"zona": "Limoeiro", "populacao": 17300, "lat": -7.2135, "lon": -39.2945},
+            {"zona": "Socorro", "populacao": 13400, "lat": -7.1975, "lon": -39.3085},
+        ]
+    )
+
+
+def simular_nova_cidade(
+    df_cidade: pd.DataFrame,
+    taxa_basal: float = TAXA_BASAL_REF,
+    gamma: float = GAMMA_PILOTO_REF,
+    fator_circuidade: float = CIRCUIDADE_REF,
+    fracao_intrazonal: float = 0.35,
+    score_pois: Optional[np.ndarray] = None,
+    matriz_impedancia: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """
+    Executa o motor GoIA / SAD-OD em qualquer cidade (sem pesquisa OD domiciliar prévia),
+    a partir de um DataFrame com colunas: `zona`, `populacao`, `lat`, `lon`.
+    """
+    df = df_cidade.copy().reset_index(drop=True)
+    df["populacao"] = pd.to_numeric(df["populacao"], errors="coerce").fillna(0.0)
+    df["lat"] = pd.to_numeric(df["lat"], errors="coerce")
+    df["lon"] = pd.to_numeric(df["lon"], errors="coerce")
+    df = df.dropna(subset=["lat", "lon"]).reset_index(drop=True)
+
+    n = len(df)
+    nomes = df["zona"].astype(str).tolist()
+    pop = df["populacao"].to_numpy(dtype=float)
+
+    base_demo = pop * taxa_basal
+    if score_pois is not None and len(score_pois) == n:
+        exc_pois = np.maximum(0.0, np.asarray(score_pois, dtype=float))
+    else:
+        exc_pois = np.zeros(n, dtype=float)
+
+    # Em 24h, viagens de retorno tornam origens e destinos proporcionais à atividade total
+    atividade_total = base_demo + exc_pois
+    # Geração (O) mistura peso residencial + retorno de polos; Atração (D) reflete base + POIs
+    O_total = 0.65 * base_demo + 0.35 * atividade_total
+    D_total = atividade_total.copy()
+    if D_total.sum() > 0:
+        O_total = O_total / max(O_total.sum(), 1e-9) * D_total.sum()
+
+    intra = np.round(np.minimum(O_total, D_total) * fracao_intrazonal)
+    O_inter = np.maximum(0.0, O_total - intra)
+    D_inter = np.maximum(0.0, D_total - intra)
+
+    if matriz_impedancia is not None and matriz_impedancia.shape == (n, n):
+        imp_mat = np.maximum(np.asarray(matriz_impedancia, dtype=float), 0.3)
+    else:
+        imp_mat = calcular_matriz_distancia_vetorizada(
+            df["lat"].to_numpy(), df["lon"].to_numpy(), fator_circuidade=fator_circuidade
+        )
+
+    F_mat = np.where(np.eye(n) == 1, 0.0, imp_mat ** (-gamma))
+    T_inter = rodar_furness(O_inter, D_inter, F_mat)
+    T_final = np.round(T_inter).astype(int)
+    np.fill_diagonal(T_final, intra.astype(int))
+
+    df["base_demografica"] = np.round(base_demo, 0)
+    df["excedente_pois"] = np.round(exc_pois, 0)
+    df["atracao_sintetica_total"] = np.round(atividade_total, 0)
+    df["share_poi_pct"] = np.where(
+        atividade_total > 0, (exc_pois / atividade_total * 100.0).clip(0.0, 100.0), 0.0
+    ).round(1)
+
+    mask = ~np.eye(n, dtype=bool)
+    ii, jj = np.where(mask)
+    lats = df["lat"].to_numpy()
+    lons = df["lon"].to_numpy()
+    nomes_arr = np.array(nomes)
+
+    df_pares = pd.DataFrame(
+        {
+            "origem": nomes_arr[ii],
+            "destino": nomes_arr[jj],
+            "lat_o": lats[ii],
+            "lon_o": lons[ii],
+            "lat_d": lats[jj],
+            "lon_d": lons[jj],
+            "impedancia": np.round(imp_mat[ii, jj], 2),
+            "viagens_sinteticas": np.round(T_inter[ii, jj], 0),
+        }
+    ).sort_values("viagens_sinteticas", ascending=False).reset_index(drop=True)
+
+    return {
+        "df_zonas": df,
+        "matriz_od": pd.DataFrame(T_final, index=nomes, columns=nomes),
+        "matriz_impedancia": pd.DataFrame(np.round(imp_mat, 2), index=nomes, columns=nomes),
+        "df_pares": df_pares,
+    }
 
 
 # ==========================================

@@ -692,14 +692,14 @@ if cidade_sel == "➕ Nova Cidade (Assistente On-line)":
                             df_z_ok, raio_m=1500.0, incluir_ratings=True,
                             progress_cb=lambda p, m: prog.progress(min(0.5, p * 0.5), text=m),
                         )
-                        d_real, _, _ = cli.coletar_matriz_impedancia(
+                        d_real, _, _ = cli.calcular_matriz_routes(
                             df_z_ok["lat"].to_numpy(dtype=float),
                             df_z_ok["lon"].to_numpy(dtype=float),
                             travel_mode="DRIVE",
                             routing_preference="TRAFFIC_UNAWARE",
                             progress_cb=lambda p, m: prog.progress(0.5 + min(0.5, p * 0.5), text=m),
                         )
-                        cli.salvar_cache()
+                        cli.save_cache()
                         st.session_state["nova_pois_score"] = aplicar_pesos_pois(df_p_real, PESOS_POIS_PADRAO)
                         st.session_state["nova_routes_dist"] = d_real
                         prog.progress(1.0, text="Coleta concluída e salva em cache!")
@@ -743,8 +743,8 @@ def construir_contexto_cidade_ativa() -> Dict[str, Any]:
         dz["renda_media_rs"] = 2400.0
         dz["situacao"] = "Urbana"
 
-        mat_od = res["matriz_goia"]
-        mat_dist = res["matriz_distancia"]
+        mat_od = res["matriz_sintetica"]
+        mat_dist = res["matriz_distancias"]
         dp = res["df_pares"].rename(columns={"sintetico_goia": "viagens_sinteticas", "dist_km": "distancia_km"})
         shares_base = (0.19, 0.16, 0.28, 0.37)  # Referência PASFOR Fortaleza
         div_modal = calcular_divisao_modal_4_modos(mat_od, mat_dist, dz, shares_alvo=shares_base)
@@ -796,7 +796,7 @@ def construir_contexto_cidade_ativa() -> Dict[str, Any]:
             cli_cache = GoogleMapsClient(api_key="")
             est_c = cli_cache.estimar_consumo(df_b, travel_mode="DRIVE", routing_preference="TRAFFIC_UNAWARE")
             if est_c["routes_a_consultar"] == 0 and est_c["routes_em_cache"] > 0:
-                mat_imp_real, _, _ = cli_cache.coletar_matriz_impedancia(
+                mat_imp_real, _, _ = cli_cache.calcular_matriz_routes(
                     df_b["lat"].to_numpy(dtype=float),
                     df_b["lon"].to_numpy(dtype=float),
                     travel_mode="DRIVE",
@@ -1476,7 +1476,7 @@ if mostrar_modo_tecnico:
 
         # Curva de concentração PASFOR vs Vivo
         c_pas = calcular_curva_concentracao(df_bairros_fort["atracao_pasfor"].to_numpy())
-        c_viv = calcular_curva_concentracao(dados_vivo["zonas_perfil"]["viagens_dia_medio"].to_numpy())
+        c_viv = calcular_curva_concentracao(dados_vivo[1]["atracao_total"].to_numpy())
         fig_cc = go.Figure()
         fig_cc.add_trace(go.Scatter(x=c_pas["pct_zonas"], y=c_pas["pct_viagens"], name="PASFOR (119 Bairros)", line=dict(color=GOIA_NAVY, width=3)))
         fig_cc.add_trace(go.Scatter(x=c_viv["pct_zonas"], y=c_viv["pct_viagens"], name="Telefonia Vivo (138 Zonas)", line=dict(color=GOIA_GOLD, width=3, dash="dash")))

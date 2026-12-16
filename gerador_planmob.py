@@ -39,6 +39,8 @@ class PerfilMunicipioPlanMob:
     share_auto: float = 20.0
     share_tp: float = 13.0
     notas_legais: str = "Política Nacional de Mobilidade Urbana (Lei Federal nº 12.587/2012) e Plano Diretor Municipal vigente."
+    planos_setoriais_resumo: str = ""
+    temas_setoriais: str = ""
 
 
 def _fmt_int(val: float) -> str:
@@ -444,6 +446,13 @@ def exportar_minuta_markdown(
     for al in diagnostico["alertas_criticos"]:
         lines.append(f"- {al}")
 
+    if perfil.planos_setoriais_resumo or perfil.temas_setoriais:
+        lines += ["", "### Diretrizes de Planos Setoriais e Fontes Adicionais Incorporadas"]
+        if perfil.temas_setoriais:
+            lines.append(f"- **Eixos/Temas detectados nos documentos anexados:** {perfil.temas_setoriais}")
+        if perfil.planos_setoriais_resumo:
+            lines.append(f"- **Síntese documental / diretrizes locais:** {perfil.planos_setoriais_resumo[:1800]}")
+
     df_corr = diagnostico["df_top_corredores"]
     if not df_corr.empty:
         lines += ["", "### Top Corredores Bidirecionais Identificados na Matriz O/D", "", "| # | Corredor O/D | Viagens Bidirecionais/dia | Distância Média (km) |", "| :---: | :--- | :---: | :---: |"]
@@ -512,6 +521,18 @@ def exportar_minuta_html_a4(
         )
 
     alert_html = "".join(f"<li>{html.escape(a)}</li>" for a in diagnostico["alertas_criticos"])
+    setorial_html = ""
+    if perfil.planos_setoriais_resumo or perfil.temas_setoriais:
+        partes_s = []
+        if perfil.temas_setoriais:
+            partes_s.append(f"<b>Temas identificados:</b> {html.escape(perfil.temas_setoriais)}")
+        if perfil.planos_setoriais_resumo:
+            partes_s.append(f"<b>Diretrizes incorporadas:</b> {html.escape(perfil.planos_setoriais_resumo[:1200])}")
+        setorial_html = (
+            "<div style='background:#F8FAFC;border-left:4px solid #091D42;padding:10px 14px;margin:10px 0 14px;font-size:12.5px;'>"
+            + "<br/>".join(partes_s)
+            + "</div>"
+        )
 
     return f"""<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="UTF-8" />
@@ -548,6 +569,7 @@ def exportar_minuta_html_a4(
   <p><b>Polos Atratores:</b> {html.escape(', '.join(diagnostico['top_atratores']))}<br/>
      <b>Bairros Geradores / Dormitório:</b> {html.escape(', '.join(diagnostico['bairros_dormitorio']))}</p>
   <ul>{alert_html}</ul>
+  {setorial_html}
   <h2>2. Prognóstico 5, 10 e 20 Anos ({perfil.ano_base}–{ano_fim})</h2>
   <table><thead><tr><th>Ano</th><th>Cenário</th><th>População</th><th>Viagens/dia</th><th>Ativo</th><th>Moto</th><th>Auto</th><th>TP</th><th>Sat.%</th><th>Vel.</th></tr></thead>
   <tbody>{''.join(prog_rows)}</tbody></table>

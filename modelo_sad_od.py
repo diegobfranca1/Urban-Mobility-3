@@ -920,6 +920,7 @@ def simular_nova_cidade(
     lons = df["lon"].to_numpy()
     nomes_arr = np.array(nomes)
 
+    # Garante coluna de distância padrão em df_pares (compatível com todas as abas e Gerador PlanMob)
     df_pares = pd.DataFrame(
         {
             "origem": nomes_arr[ii],
@@ -928,6 +929,7 @@ def simular_nova_cidade(
             "lon_o": lons[ii],
             "lat_d": lats[jj],
             "lon_d": lons[jj],
+            "distancia_km": np.round(imp_mat[ii, jj], 2),
             "impedancia": np.round(imp_mat[ii, jj], 2),
             "viagens_sinteticas": np.round(T_inter[ii, jj], 0),
         }
@@ -939,6 +941,96 @@ def simular_nova_cidade(
         "matriz_impedancia": pd.DataFrame(np.round(imp_mat, 2), index=nomes, columns=nomes),
         "df_pares": df_pares,
     }
+
+
+def calcular_divisao_modal_4_modos(
+    matriz_od: pd.DataFrame,
+    matriz_dist: pd.DataFrame,
+    df_zonas: Optional[pd.DataFrame] = None,
+    shares_alvo: Tuple[float, float, float, float] = (0.20, 0.33, 0.13, 0.34),
+) -> Dict[str, Any]:
+    """
+    Aplica divisão modal Logit Multinomial em 4 modos — Automóvel, Motocicleta,
+    Transporte Público e Transporte Ativo (A Pé) — sobre qualquer Matriz O/D,
+    sensível à distância viária (km), renda da origem (quando disponível) e
+    condição interna vs. metropolitana. Garante conservação exata (soma dos 4 modos == Geral).
+
+    Parâmetro `shares_alvo`: tupla `(auto, moto, tp, ativo)` somando 1.0.
+    """
+    nomes = list(matriz_od.index)
+    n = len(nomes)
+    M = np.maximum(np.round(matriz_od.to_numpy(dtype=float)).astype(int), 0)
+    D = np.maximum(matriz_dist.reindex(index=nomes, columns=nomes).fillna(2.5).to_numpy(dtype=float), 0.4)
+    np.fill_diagonal(D, 0.85)
+
+    # Renda e flag externa por zona (se informados)
+    renda = np.full(n, 2200.0, dtype=float)
+    externa = np.zeros(n, dtype=bool)
+    if df_zonas is not None and len(df_zonas) == n:
+        if "renda_media_rs" in df_zonas.columns:
+            r_raw = pd.to_numeric(df_zonas["renda_media_rs"], errors="coerce").fillna(2200.0).to_numpy(dtype=float)
+            renda = np.where(r_raw > 0, r_raw, 2200.0)
+        if "situacao" in df_zonas.columns:
+            externa = (df_zonas["situacao"].astype(str).str.lower() == "externa").to_numpy()
+
+    renda_med = float(np.median(renda[~externa])) if np.any(~externa) else float(np.median(renda))
+    lr = np.log(np.clip(renda / max(renda_med, 100.0), 0.25, 5.0))[:, None]  # (n, 1)
+    ext_mat = externa[:, None] | externa[None, :]
+
+    tgt = np.array(shares_alvo, dtype=float)
+    tgt = np.clip(tgt, 0.01, 0.90)
+    tgt = tgt / tgt.sum()
+
+    alphas = np.array([-0.25, 0.30, -0.80, 1.45], dtype=float)
+
+    def _probs(al: np.ndarray) -> np.ndarray:
+        u_au = al[0] - 0.015 * D + 0.55 * lr + np.where(D >= 2.5, 0.20, 0.0) + np.where(ext_mat, 0.20, 0.0)
+        u_mo = al[1] - 0.035 * D - 0.10 * lr + np.where(D >= 1.2, 0.20, 0.0)
+        u_tp = al[2] - 0.020 * D - 0.50 * lr + np.where(D >= 2.2, 0.65, -0.35) + np.where(ext_mat, 0.55, 0.0)
+        u_at = al[3] - 0.880 * D - 0.20 * lr - np.where(ext_mat, 4.5, 0.0)
+        U = np.stack([u_au, u_mo, u_tp, u_at], axis=-1)
+        U -= U.max(axis=-1, keepdims=True)
+        E = np.exp(U)
+        return E / E.sum(axis=-1, keepdims=True)
+
+    tot_m = float(M.sum())
+    if tot_m > 0:
+        for _ in range(25):
+            P = _probs(alphas)
+            sh = (M[:, :, None] * P).sum(axis=(0, 1)) / tot_m
+            alphas += 0.60 * np.log(tgt / np.maximum(sh, 1e-6))
+            alphas -= alphas.mean()
+
+    P_fin = _probs(alphas)
+    raw = M[:, :, None] * P_fin
+    flr = np.floor(raw).astype(int)
+    rem = M - flr.sum(axis=-1)
+    frac = raw - flr
+    # Distribui restos pelo método de Hamilton (maiores resíduos fracionários)
+    order = np.argsort(-frac, axis=-1)
+    for k in range(4):
+        need = rem > k
+        if not np.any(need):
+            break
+        ii, jj = np.where(need)
+        mm = order[ii, jj, k]
+        flr[ii, jj, mm] += 1
+
+    mats = {
+        "Auto": pd.DataFrame(flr[:, :, 0], index=nomes, columns=nomes),
+        "Moto": pd.DataFrame(flr[:, :, 1], index=nomes, columns=nomes),
+        "Transporte Público": pd.DataFrame(flr[:, :, 2], index=nomes, columns=nomes),
+        "Transporte Ativo (A Pé)": pd.DataFrame(flr[:, :, 3], index=nomes, columns=nomes),
+    }
+    totais = {k: int(v.to_numpy().sum()) for k, v in mats.items()}
+    soma = max(sum(totais.values()), 1)
+    resumo = pd.DataFrame(
+        [
+            {"Modo": k, "Viagens/dia": v, "Participação (%)": round(v / soma * 100.0, 1)}
+            for k, v in totais.items()
+        ]
+    )
+    return {"matrizes_modais": mats, "totais_modais": totais, "resumo_modal": resumo}
 
 
 # ==========================================

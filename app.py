@@ -231,6 +231,9 @@ def build_mapa_fluxos_universal(
     altura: int = 580,
 ) -> go.Figure:
     fig = go.Figure()
+    use_maplibre = hasattr(go, "Scattermap")
+    TraceMap = go.Scattermap if use_maplibre else go.Scattermapbox
+    map_layout_key = "map" if use_maplibre else "mapbox"
 
     # Camada opcional de polígonos (Zonas Vivo em Fortaleza ou Malha IBGE)
     if mostrar_poligono and geojson_overlay and geojson_overlay.get("features"):
@@ -249,7 +252,7 @@ def build_mapa_fluxos_universal(
                 poly_lats.append(None)
         if poly_lats:
             fig.add_trace(
-                go.Scattermapbox(
+                TraceMap(
                     lat=poly_lats,
                     lon=poly_lons,
                     mode="lines",
@@ -270,7 +273,7 @@ def build_mapa_fluxos_universal(
         norm = v / max(max_v, 1.0)
         largura = 1.4 + (norm ** 0.85) * 7.2
         fig.add_trace(
-            go.Scattermapbox(
+            TraceMap(
                 lat=[row.lat_o, row.lat_d],
                 lon=[row.lon_o, row.lon_d],
                 mode="lines",
@@ -301,7 +304,7 @@ def build_mapa_fluxos_universal(
     ]
 
     fig.add_trace(
-        go.Scattermapbox(
+        TraceMap(
             lat=df_zonas["lat"],
             lon=df_zonas["lon"],
             mode="markers+text" if len(df_zonas) <= 28 else "markers",
@@ -333,11 +336,13 @@ def build_mapa_fluxos_universal(
     zoom = 12.2 if span < 0.09 else (11.1 if span < 0.22 else (9.8 if span < 0.55 else 8.8))
 
     fig.update_layout(
-        mapbox=dict(
-            style="carto-positron",
-            center=dict(lat=float(dz_zoom["lat"].mean()), lon=float(dz_zoom["lon"].mean())),
-            zoom=zoom,
-        ),
+        **{
+            map_layout_key: dict(
+                style="carto-positron",
+                center=dict(lat=float(dz_zoom["lat"].mean()), lon=float(dz_zoom["lon"].mean())),
+                zoom=zoom,
+            )
+        },
         margin=dict(l=0, r=0, t=10, b=0),
         height=altura,
         legend=dict(orientation="h", yanchor="bottom", y=0.01, xanchor="left", x=0.01, bgcolor="rgba(255,255,255,0.85)"),

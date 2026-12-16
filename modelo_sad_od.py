@@ -481,8 +481,345 @@ def otimizar_gamma(
 
 
 # ==========================================
-# 4. REPLICAÇÃO MULTI-CIDADE (QUALQUER MUNICÍPIO)
+# 4. REPLICAÇÃO MULTI-CIDADE (BARBALHA PLANMOB 2026 / PDDU 2025 & QUALQUER MUNICÍPIO)
 # ==========================================
+
+INDICADORES_OFICIAIS_BARBALHA_2026: Dict[str, Any] = {
+    "fonte": "Relatório de Pesquisas e Levantamentos — PlanMob Barbalha (DETRAN-CE / Certare, Contrato nº 107/2026, R00)",
+    "pop_2022": 75033,
+    "pop_2026_est": 82602,
+    "crescimento_anual_pct": 2.54,
+    "taxa_urbanizacao_2022_pct": 71.79,
+    "pop_urbana_2022": 53864,
+    "pop_rural_2022": 21169,
+    "area_km2": 608.1,
+    "densidade_2022": 123.38,
+    "idade_mediana": 31,
+    "renda_max_setor_rs": 13284.0,
+    "empregos_rais_2025": 11695,
+    "empregos_servicos_pct": 35.5,
+    "empregos_industria_pct": 28.8,
+    "empregos_comercio_pct": 20.0,
+    "empregos_construcao_pct": 11.3,
+    "escolas_inep_2025": 61,
+    "matriculas_inep_2025": 17449,
+    "unidades_saude_2025": 66,
+    "leitos_saude_2025": 495,
+    "leitos_por_mil_hab": 6.1,
+    "cadunico_pessoas_2025": 50845,
+    "frota_total_set2026": 30873,
+    "frota_motos_motonetas": 16576,
+    "frota_motos_pct": 54.0,
+    "frota_automoveis": 9470,
+    "frota_automoveis_pct": 31.0,
+    "sinistros_renaest_2025": 20,
+    "obitos_renaest_2025": 6,
+    "obitos_moto_pct": 83.3,
+    "zts_internas_planmob": 35,
+    "zts_externas_rmc": 8,
+}
+
+CORREDORES_PDDU_BARBALHA_ART72 = [
+    {
+        "inciso": "Art. 72, I",
+        "corredor": "Malvinas ↔ Cirolândia (via Buriti / Jardim dos Ipês)",
+        "grupo_a": ["Malvinas", "ZT-12 Malvinas Núcleo", "ZT-13 Malvinas Expansão (ZEIS)", "Buriti", "ZT-10 Buriti (Hosp. São Vicente / UFCA)", "ZT-11 Buriti Oeste"],
+        "grupo_b": ["Cirolândia", "ZT-08 Cirolândia Centro", "ZT-09 Cirolândia Oeste (Populares)", "Buriti", "ZT-10 Buriti (Hosp. São Vicente / UFCA)", "ZT-11 Buriti Oeste"],
+    },
+    {
+        "inciso": "Art. 72, II",
+        "corredor": "Malvinas / Buriti ↔ Jardim dos Ipês / Bela Vista",
+        "grupo_a": ["Malvinas", "ZT-12 Malvinas Núcleo", "ZT-13 Malvinas Expansão (ZEIS)", "Buriti", "ZT-10 Buriti (Hosp. São Vicente / UFCA)", "ZT-11 Buriti Oeste"],
+        "grupo_b": ["Bela Vista / Jardim dos Ipês", "ZT-17 Bela Vista", "ZT-18 Jardim dos Ipês / J. B. Sampaio", "ZT-19 Distrito Industrial Norte (ZI)"],
+    },
+    {
+        "inciso": "Art. 72, III",
+        "corredor": "CE-293 ↔ Alto da Alegria ↔ Centro / Cirolândia",
+        "grupo_a": ["Alto da Alegria", "ZT-15 Alto da Alegria Urbano", "ZT-16 Alto da Alegria Leste (CE-293)"],
+        "grupo_b": ["Centro", "ZT-01 Centro Histórico (Matriz)", "ZT-02 Centro Comercial (ZCS)", "Cirolândia", "ZT-08 Cirolândia Centro"],
+    },
+    {
+        "inciso": "Art. 72, V–VI",
+        "corredor": "Alto do Rosário / N. Sra. de Fátima ↔ Santo André (via Cirolândia)",
+        "grupo_a": ["Alto do Rosário", "ZT-04 Alto do Rosário", "Nossa Senhora de Fátima", "ZT-05 Nossa Senhora de Fátima"],
+        "grupo_b": ["Santo André", "ZT-14 Santo André", "Cirolândia", "ZT-08 Cirolândia Centro", "ZT-09 Cirolândia Oeste (Populares)"],
+    },
+    {
+        "inciso": "Art. 72, VII",
+        "corredor": "Centro ↔ Santo André (via Cirolândia)",
+        "grupo_a": ["Centro", "ZT-01 Centro Histórico (Matriz)", "ZT-02 Centro Comercial (ZCS)"],
+        "grupo_b": ["Santo André", "ZT-14 Santo André", "Cirolândia", "ZT-08 Cirolândia Centro", "ZT-09 Cirolândia Oeste (Populares)"],
+    },
+    {
+        "inciso": "Art. 72, VIII",
+        "corredor": "CE-060 / Santo Antônio ↔ Centro (Av. Paulo Maurício)",
+        "grupo_a": ["Santo Antônio", "ZT-06 Santo Antônio (Polo Hospitalar)", "ZT-07 Santo Antônio Sul (Monumento)"],
+        "grupo_b": ["Centro", "ZT-01 Centro Histórico (Matriz)", "ZT-02 Centro Comercial (ZCS)"],
+    },
+    {
+        "inciso": "Art. 72, IX",
+        "corredor": "Rosário ↔ Centro (Rua Major Sampaio)",
+        "grupo_a": ["Rosário", "ZT-03 Rosário"],
+        "grupo_b": ["Centro", "ZT-01 Centro Histórico (Matriz)", "ZT-02 Centro Comercial (ZCS)"],
+    },
+    {
+        "inciso": "Art. 72, X",
+        "corredor": "Centro ↔ CE-293 / Av. Leão Sampaio (Av. Gen. Costa Cavalcante)",
+        "grupo_a": ["Centro", "ZT-01 Centro Histórico (Matriz)", "ZT-02 Centro Comercial (ZCS)"],
+        "grupo_b": [
+            "Av. Leão Sampaio / Lagoa / Mata dos Limas",
+            "Bela Vista / Jardim dos Ipês",
+            "ZT-17 Bela Vista",
+            "ZT-19 Distrito Industrial Norte (ZI)",
+            "ZT-20 Av. Leão Sampaio Norte (Alta Renda)",
+            "ZT-21 Av. Leão Sampaio Sul (Saúde/Serv.)",
+        ],
+    },
+    {
+        "inciso": "Art. 72, XI",
+        "corredor": "Distrito Estrela ↔ Aeroporto Juazeiro / Missão Velha (CE-293)",
+        "grupo_a": ["Distrito Estrela", "ZT-25 Distrito Estrela (Núcleo Urbano)", "ZT-26 Estrela Rural / Eixo Aeroporto"],
+        "grupo_b": [
+            "Portal Juazeiro do Norte (CE-060)",
+            "Portal Missão Velha (CE-293)",
+            "Centro",
+            "ZT-01 Centro Histórico (Matriz)",
+            "ZT-02 Centro Comercial (ZCS)",
+        ],
+    },
+    {
+        "inciso": "Art. 72, XII–XIII + RMC",
+        "corredor": "Integração Metropolitana RMC (Juazeiro / Crato / Missão Velha / Jardim)",
+        "grupo_a": [
+            "Centro",
+            "ZT-01 Centro Histórico (Matriz)",
+            "ZT-02 Centro Comercial (ZCS)",
+            "Av. Leão Sampaio / Lagoa / Mata dos Limas",
+            "ZT-20 Av. Leão Sampaio Norte (Alta Renda)",
+            "ZT-21 Av. Leão Sampaio Sul (Saúde/Serv.)",
+            "ZT-22 Sítio Lagoa (Eixo Juazeiro)",
+            "ZT-23 Mata dos Limas (Eixo Crato)",
+            "Distrito Caldas",
+            "ZT-33 Caldas (Balneário & Núcleo ZUD)",
+            "ZT-34 Caldas Sul / Sítios Serranos (CE-060)",
+        ],
+        "grupo_b": [
+            "Portal Juazeiro do Norte (CE-060)",
+            "Portal Crato (CE-293)",
+            "Portal Missão Velha (CE-293)",
+            "Portal Jardim (CE-060 Sul)",
+        ],
+    },
+]
+
+
+def carregar_zonas_barbalha(
+    horizonte: str = "2026",
+    portais_rmc: str = "fronteira_4",
+    granularidade: str = "35_zts",
+    dados_dir: Path = DADOS_DIR,
+) -> pd.DataFrame:
+    """
+    Carrega as zonas internas de Barbalha/CE consolidadas a partir do PDDU 2025 e do Relatório
+    PlanMob DETRAN-CE / Certare (2026), respeitando exatamente os totais distritais IPECE/IBGE 2022:
+      - Barbalha Sede: 61.662 (50.271 urb + 11.391 rur)
+      - Arajara: 5.579 | Caldas: 4.686 | Estrela: 3.106 -> Total 2022 = 75.033 (Est. 2026 = 82.602)
+
+    Parâmetros:
+      - horizonte: '2022' (Censo IBGE) ou '2026' (Projeção PlanMob 82.602 hab)
+      - portais_rmc: 'nenhum', 'fronteira_4' (4 vizinhos diretos) ou 'rmc_8' (8 zonas externas oficiais do PlanMob)
+      - granularidade: '35_zts' (35 ZTs internas — espelho PlanMob) ou '16_zams' (macrozoneamento compacto)
+    """
+    csv_file = "barbalha_35_zts.csv" if granularidade == "35_zts" else "barbalha_zonas.csv"
+    df = pd.read_csv(dados_dir / csv_file, encoding="utf-8")
+    for col in ["populacao", "renda_media_rs", "lat", "lon", "score_pois_ref"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+
+    if horizonte == "2026":
+        fator_2026 = INDICADORES_OFICIAIS_BARBALHA_2026["pop_2026_est"] / INDICADORES_OFICIAIS_BARBALHA_2026["pop_2022"]
+        df["populacao"] = np.round(df["populacao"] * fator_2026, 0)
+        df["score_pois_ref"] = np.round(df["score_pois_ref"] * fator_2026, 0)
+
+    portais_fronteira = [
+        {
+            "zona": "Portal Juazeiro do Norte (CE-060)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 18000.0,
+            "renda_media_rs": 3100.0,
+            "lat": -7.23200,
+            "lon": -39.31500,
+            "perfil_urbano": "Principal eixo pendular metropolitano (CE-060 / Av. Leão Sampaio / Aeroporto)",
+            "eixos_pddu_art72": "XI, XII",
+            "score_pois_ref": 16000.0,
+        },
+        {
+            "zona": "Portal Crato (CE-293)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 9500.0,
+            "renda_media_rs": 2600.0,
+            "lat": -7.24200,
+            "lon": -39.40500,
+            "perfil_urbano": "Eixo universitário (URCA) e serviços via Mata dos Limas / CE-293",
+            "eixos_pddu_art72": "XIII",
+            "score_pois_ref": 8500.0,
+        },
+        {
+            "zona": "Portal Missão Velha (CE-293)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 5800.0,
+            "renda_media_rs": 1650.0,
+            "lat": -7.25100,
+            "lon": -39.14600,
+            "perfil_urbano": "Fronteira leste pela CE-293 (eixo industrial, comércio e saúde)",
+            "eixos_pddu_art72": "CE-293 Leste",
+            "score_pois_ref": 3200.0,
+        },
+        {
+            "zona": "Portal Jardim (CE-060 Sul)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 4200.0,
+            "renda_media_rs": 1450.0,
+            "lat": -7.58100,
+            "lon": -39.29800,
+            "perfil_urbano": "Fronteira sul via Caldas / CE-060 (demanda regional de saúde e comércio)",
+            "eixos_pddu_art72": "CE-060 Sul",
+            "score_pois_ref": 1800.0,
+        },
+    ]
+
+    portais_rmc_restantes = [
+        {
+            "zona": "Portal Caririaçu (RMC)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 2600.0,
+            "renda_media_rs": 1400.0,
+            "lat": -7.04200,
+            "lon": -39.28400,
+            "perfil_urbano": "Município integrante da RMC (demanda regional de saúde/serviços)",
+            "eixos_pddu_art72": "RMC Norte",
+            "score_pois_ref": 900.0,
+        },
+        {
+            "zona": "Portal Farias Brito (RMC)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 1900.0,
+            "renda_media_rs": 1350.0,
+            "lat": -6.93100,
+            "lon": -39.56600,
+            "perfil_urbano": "Município integrante da RMC (acesso via Crato/Juazeiro)",
+            "eixos_pddu_art72": "RMC Noroeste",
+            "score_pois_ref": 600.0,
+        },
+        {
+            "zona": "Portal Nova Olinda (RMC)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 1700.0,
+            "renda_media_rs": 1380.0,
+            "lat": -7.09200,
+            "lon": -39.68000,
+            "perfil_urbano": "Município integrante da RMC (corredor oeste)",
+            "eixos_pddu_art72": "RMC Oeste",
+            "score_pois_ref": 550.0,
+        },
+        {
+            "zona": "Portal Santana do Cariri (RMC)",
+            "macrosetor": "ZTs Externas RMC",
+            "zona_pddu": "ZT Externa RMC",
+            "macrozona": "Integração RM Cariri",
+            "distrito": "Externo — RMC",
+            "situacao": "Externa",
+            "populacao": 1600.0,
+            "renda_media_rs": 1320.0,
+            "lat": -7.18800,
+            "lon": -39.73600,
+            "perfil_urbano": "Município integrante da RMC (turismo paleontológico / Chapada)",
+            "eixos_pddu_art72": "RMC Oeste",
+            "score_pois_ref": 550.0,
+        },
+    ]
+
+    if portais_rmc == "fronteira_4":
+        df = pd.concat([df, pd.DataFrame(portais_fronteira)], ignore_index=True)
+    elif portais_rmc == "rmc_8":
+        df = pd.concat([df, pd.DataFrame(portais_fronteira + portais_rmc_restantes)], ignore_index=True)
+
+    return df
+
+
+def avaliar_corredores_pddu_barbalha(df_pares: pd.DataFrame) -> pd.DataFrame:
+    """
+    Cruza a matriz O/D sintética de Barbalha (tanto em 35 ZTs quanto em 16 ZAMs) com os
+    corredores prioritários definidos no Art. 72 do PDDU 2025.
+    """
+    mapa_fluxo = {
+        (row.origem, row.destino): float(row.viagens_sinteticas)
+        for row in df_pares.itertuples(index=False)
+    }
+    total_inter = max(float(df_pares["viagens_sinteticas"].sum()), 1.0)
+
+    linhas = []
+    for item in CORREDORES_PDDU_BARBALHA_ART72:
+        set_a = set(item["grupo_a"])
+        set_b = set(item["grupo_b"])
+        pares_vistos = set()
+        fluxo_bidirecional = 0.0
+        for a in set_a:
+            for b in set_b:
+                if a == b:
+                    continue
+                chave_ord = (a, b) if a < b else (b, a)
+                if chave_ord in pares_vistos:
+                    continue
+                v = mapa_fluxo.get((a, b), 0.0) + mapa_fluxo.get((b, a), 0.0)
+                if v > 0:
+                    pares_vistos.add(chave_ord)
+                    fluxo_bidirecional += v
+        if pares_vistos:
+            linhas.append(
+                {
+                    "Artigo PDDU": item["inciso"],
+                    "Intervenção Viária (PDDU 2025)": item["corredor"],
+                    "Pares O/D no Corredor": len(pares_vistos),
+                    "Demanda Sintética Bidirecional (viag/dia)": round(fluxo_bidirecional, 0),
+                    "Participação na Rede (%)": round(fluxo_bidirecional / total_inter * 100.0, 2),
+                }
+            )
+    if not linhas:
+        return pd.DataFrame()
+    return (
+        pd.DataFrame(linhas)
+        .sort_values("Demanda Sintética Bidirecional (viag/dia)", ascending=False)
+        .reset_index(drop=True)
+    )
+
 
 def carregar_template_juazeiro_do_norte() -> pd.DataFrame:
     """
@@ -511,10 +848,11 @@ def simular_nova_cidade(
     fracao_intrazonal: float = 0.35,
     score_pois: Optional[np.ndarray] = None,
     matriz_impedancia: Optional[np.ndarray] = None,
+    usar_elasticidade_renda: bool = False,
 ) -> Dict[str, Any]:
     """
     Executa o motor GoIA / SAD-OD em qualquer cidade (sem pesquisa OD domiciliar prévia),
-    a partir de um DataFrame com colunas: `zona`, `populacao`, `lat`, `lon`.
+    a partir de um DataFrame com colunas: `zona`, `populacao`, `lat`, `lon` (e opcionalmente `renda_media_rs`).
     """
     df = df_cidade.copy().reset_index(drop=True)
     df["populacao"] = pd.to_numeric(df["populacao"], errors="coerce").fillna(0.0)
@@ -526,7 +864,20 @@ def simular_nova_cidade(
     nomes = df["zona"].astype(str).tolist()
     pop = df["populacao"].to_numpy(dtype=float)
 
-    base_demo = pop * taxa_basal
+    # Modulação opcional pela distribuição espacial de renda (ex.: setores censitários IPECE/IBGE)
+    if usar_elasticidade_renda and "renda_media_rs" in df.columns:
+        renda = pd.to_numeric(df["renda_media_rs"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        renda_pos = np.where(renda > 0, renda, np.median(renda[renda > 0]) if np.any(renda > 0) else 2000.0)
+        renda_media_pond = float(np.average(renda_pos, weights=np.maximum(pop, 1.0)))
+        fator_renda = np.clip((renda_pos / max(renda_media_pond, 1.0)) ** 0.15, 0.85, 1.25)
+        # Normaliza para manter a taxa média municipal igual a taxa_basal
+        fator_renda = fator_renda / max(float(np.average(fator_renda, weights=np.maximum(pop, 1.0))), 1e-9)
+        taxas_efetivas = taxa_basal * fator_renda
+    else:
+        taxas_efetivas = np.full(n, taxa_basal, dtype=float)
+
+    df["taxa_basal_efetiva"] = np.round(taxas_efetivas, 2)
+    base_demo = pop * taxas_efetivas
     if score_pois is not None and len(score_pois) == n:
         exc_pois = np.maximum(0.0, np.asarray(score_pois, dtype=float))
     else:

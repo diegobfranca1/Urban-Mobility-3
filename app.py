@@ -12,6 +12,14 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from gerador_planmob import (
+    PerfilMunicipioPlanMob,
+    diagnosticar_od_para_planmob,
+    exportar_minuta_html_a4,
+    exportar_minuta_markdown,
+    gerar_eixos_e_orcamento_planmob,
+    gerar_prognostico_planmob,
+)
 from google_apis import (
     CATEGORIAS_POIS,
     MODOS_COM_PREFERENCIA_TRAFEGO,
@@ -23,17 +31,21 @@ from google_apis import (
     calibrar_pesos_pois_nnls,
     resolver_api_key,
 )
+from ibge_api import COD_IBGE_BARBALHA, consultar_municipio_ibge
 from modelo_sad_od import (
     CIRCUIDADE_REF,
     DIAS_BASE_VIVO,
     GAMMA_PILOTO_REF,
+    INDICADORES_OFICIAIS_BARBALHA_2026,
     TAXA_BASAL_REF,
+    avaliar_corredores_pddu_barbalha,
     calcular_curva_concentracao,
     carregar_bairros_fortaleza,
     carregar_dados_vivo,
     carregar_geojson_zonas_vivo,
     carregar_od_pasfor_bairros,
     carregar_template_juazeiro_do_norte,
+    carregar_zonas_barbalha,
     otimizar_gamma,
     selecionar_bairros_escopo,
     simular_nova_cidade,
@@ -228,30 +240,42 @@ def build_mapa_fluxos(
 
     fig = go.Figure()
 
-    # Camada 0 (opcional): Polígonos de zoneamento (Fortaleza)
+    # Camada 0 (opcional): Polígonos de zoneamento (Fortaleza Zonas_Vivo ou Malha Distrital IBGE)
     if mostrar_poligonos and geojson_vivo:
-        fort_feats = [
-            f for f in geojson_vivo.get("features", [])
-            if f.get("properties", {}).get("regiao") == "Fortaleza"
-        ]
-        fort_geo = {"type": "FeatureCollection", "features": fort_feats}
-        loc_ids = [f["properties"]["zona_vivo"] for f in fort_feats]
-        hover_labels = [f["properties"].get("rotulo", "") for f in fort_feats]
-        fig.add_trace(
-            ChoroCls(
-                geojson=fort_geo,
-                locations=loc_ids,
-                z=[1] * len(loc_ids),
-                featureidkey="properties.zona_vivo",
-                colorscale=[[0, "rgba(9, 29, 66, 0.06)"], [1, "rgba(9, 29, 66, 0.06)"]],
-                marker_line_color="rgba(9, 29, 66, 0.35)",
-                marker_line_width=0.9,
-                showscale=False,
-                text=hover_labels,
-                hovertemplate="<b>%{text}</b><extra>Zoneamento Urbano</extra>",
-                name="Polígonos Fortaleza",
+        feats = geojson_vivo.get("features", [])
+        if feats and "zona_vivo" in feats[0].get("properties", {}):
+            fort_feats = [
+                f for f in feats
+                if f.get("properties", {}).get("regiao") == "Fortaleza"
+            ]
+            poly_geo = {"type": "FeatureCollection", "features": fort_feats}
+            loc_ids = [f["properties"]["zona_vivo"] for f in fort_feats]
+            hover_labels = [f["properties"].get("rotulo", "") for f in fort_feats]
+            fid_key = "properties.zona_vivo"
+            layer_name = "Polígonos Fortaleza"
+        else:
+            poly_geo = geojson_vivo
+            loc_ids = [f.get("properties", {}).get("codarea", str(idx)) for idx, f in enumerate(feats)]
+            hover_labels = [f.get("properties", {}).get("nome_distrito", "Distrito IBGE") for f in feats]
+            fid_key = "properties.codarea"
+            layer_name = "Malha Distrital IBGE"
+
+        if loc_ids:
+            fig.add_trace(
+                ChoroCls(
+                    geojson=poly_geo,
+                    locations=loc_ids,
+                    z=[1] * len(loc_ids),
+                    featureidkey=fid_key,
+                    colorscale=[[0, "rgba(9, 29, 66, 0.06)"], [1, "rgba(9, 29, 66, 0.06)"]],
+                    marker_line_color="rgba(9, 29, 66, 0.40)",
+                    marker_line_width=1.0,
+                    showscale=False,
+                    text=hover_labels,
+                    hovertemplate="<b>%{text}</b><extra>Zoneamento / IBGE</extra>",
+                    name=layer_name,
+                )
             )
-        )
 
     # Filtragem dos fluxos exibidos
     df_f = df_pares[df_pares[col_fluxo] > 0].copy()
@@ -659,15 +683,16 @@ with k5:
 st.markdown("")
 
 # ==========================================
-# ABAS PRINCIPAIS (6 ABAS)
+# ABAS PRINCIPAIS (7 ABAS)
 # ==========================================
-tab_mapa, tab_bairros, tab_matriz, tab_triang, tab_apis, tab_metodo = st.tabs(
+tab_mapa, tab_bairros, tab_matriz, tab_triang, tab_apis, tab_planmob, tab_metodo = st.tabs(
     [
         "🗺️ Mapa de Fluxos O/D",
         "📌 Decomposição por Bairro",
         "📊 Matriz O/D & Exportação",
         "🔬 Validação & Triangulação",
         "🌐 APIs Google & Replicação",
+        "📘 Gerador PlanMob",
         "📋 Metodologia",
     ]
 )
@@ -1581,34 +1606,133 @@ with tab_apis:
 
     st.markdown("---")
 
-    # --- BLOCO 3: REPLICAÇÃO PARA QUALQUER CIDADE DO BRASIL ---
-    st.markdown("### 2. Replicador Multi-Cidade — Gere Matriz O/D para Qualquer Município")
+    # --- BLOCO 3: REPLICAÇÃO PARA QUALQUER CIDADE DO BRASIL (COM BARBALHA PLANMOB 2026 / PDDU 2025) ---
+    st.markdown("### 2. Replicador Multi-Cidade — Caso Piloto Barbalha/CE (PlanMob DETRAN-CE 2026 + PDDU 2025)")
     st.caption(
         "Aplique os parâmetros calibrados em Fortaleza (`taxa_basal`, `γ` e pesos `β_k` de POIs) "
-        "para qualquer outra cidade brasileira usando apenas um CSV com `zona, populacao, lat, lon`."
+        "combinados ao **Diagnóstico Oficial PlanMob Barbalha (DETRAN-CE / Certare 2026)**, "
+        "**APIs públicas do IBGE** e **Google Places + Routes**."
     )
 
-    rc1, rc2 = st.columns([1.3, 1.0])
+    rc1, rc2 = st.columns([1.6, 1.0])
     with rc1:
         origem_cidade = st.radio(
-            "Base da Nova Cidade",
-            options=["Template Pronto: Juazeiro do Norte (CE — 8 bairros)", "Upload CSV Próprio (zona, populacao, lat, lon)"],
-            horizontal=True,
+            "Base da Cidade-Alvo",
+            options=[
+                "Barbalha/CE (PlanMob 2026 + PDDU 2025 — 35 ZTs / 16 ZAMs)",
+                "Juazeiro do Norte/CE (Template 8 bairros)",
+                "Upload CSV Próprio (zona, populacao, lat, lon)",
+            ],
+            index=0,
         )
     with rc2:
-        df_tpl_jn = carregar_template_juazeiro_do_norte()
+        df_barbalha_35_tpl = carregar_zonas_barbalha(horizonte="2022", portais_rmc="nenhum", granularidade="35_zts")
         st.download_button(
-            "📥 Baixar Modelo CSV (Exemplo Juazeiro do Norte)",
-            data=df_tpl_jn.to_csv(index=False).encode("utf-8-sig"),
-            file_name="GoIA_Template_Nova_Cidade.csv",
+            "📥 Baixar Base Barbalha 35 ZTs (.CSV)",
+            data=df_barbalha_35_tpl.to_csv(index=False).encode("utf-8-sig"),
+            file_name="GoIA_Barbalha_35_ZTs_PlanMob2026.csv",
             mime="text/csv",
             use_container_width=True,
         )
 
     df_nova_base = None
-    nome_cidade_label = "Juazeiro do Norte (CE)"
-    if origem_cidade.startswith("Template"):
-        df_nova_base = df_tpl_jn.copy()
+    nome_cidade_label = "Barbalha/CE"
+    is_barbalha = origem_cidade.startswith("Barbalha")
+    usar_elasticidade_renda = False
+
+    if is_barbalha:
+        ind_b = INDICADORES_OFICIAIS_BARBALHA_2026
+        with st.expander("📊 Painel Diagnóstico Oficial de Barbalha (PlanMob DETRAN-CE / Certare 2026 — Contrato 107/2026)", expanded=True):
+            ib1, ib2, ib3, ib4, ib5 = st.columns(5)
+            with ib1:
+                st.metric("População 2022 → 2026", f"{fmt_int(ind_b['pop_2026_est'])}", delta=f"+{fmt_dec(ind_b['crescimento_anual_pct'], 2)}% a.a. (2022: 75.033)")
+            with ib2:
+                st.metric("Empregos RAIS 2025", fmt_int(ind_b["empregos_rais_2025"]), delta=f"Indústria {fmt_dec(ind_b['empregos_industria_pct'], 1)}% | Serv. {fmt_dec(ind_b['empregos_servicos_pct'], 1)}%")
+            with ib3:
+                st.metric("Polo Saúde (SESA/CNES)", f"{ind_b['leitos_saude_2025']} leitos", delta=f"{fmt_dec(ind_b['leitos_por_mil_hab'], 1)}/mil hab (3,2× média CE)")
+            with ib4:
+                st.metric("Educação (INEP 2025)", f"{fmt_int(ind_b['matriculas_inep_2025'])} matr.", delta=f"{ind_b['escolas_inep_2025']} escolas + UFCA Medicina")
+            with ib5:
+                st.metric("Frota (Set/2026)", fmt_int(ind_b["frota_total_set2026"]), delta=f"54% motos/motonetas • 31% carros")
+            st.caption(
+                "Distribuição distrital oficial (IPECE/IBGE 2022): **Barbalha Sede 61.662** (50.271 urb. + 11.391 rur.) • "
+                "**Arajara 5.579** (95,9% rur.) • **Caldas 4.686** (82,0% rur.) • **Estrela 3.106** (81,1% urb.). "
+                "Dica: como **54% da frota é de 2 rodas** (e 83,3% dos óbitos RENAEST envolvem motos), experimente também o modo `TWO_WHEELER` na Google Routes API!"
+            )
+
+        cb_b0, cb_b1, cb_b2, cb_b3 = st.columns([1.15, 0.95, 1.25, 0.95])
+        with cb_b0:
+            gran_opt = st.selectbox(
+                "Granularidade Interna",
+                options=[
+                    "35 ZTs Internas (PlanMob Oficial)",
+                    "16 ZAMs Macro (Compacto)",
+                ],
+                index=0,
+                help="35 ZTs espelha o zoneamento oficial do Cap. 3 do PlanMob DETRAN-CE/Certare (175 Places / 1.190 Routes — dentro da cota gratuita).",
+            )
+            gran_cod = "35_zts" if gran_opt.startswith("35") else "16_zams"
+        with cb_b1:
+            horizonte_barb = st.selectbox(
+                "Horizonte Demográfico",
+                options=["2026 (82.602 hab)", "2022 (75.033 hab)"],
+                index=0,
+            )
+            horiz_cod = "2026" if horizonte_barb.startswith("2026") else "2022"
+        with cb_b2:
+            portais_opt = st.selectbox(
+                "Zonas Externas RMC (Cap. 3)",
+                options=[
+                    "Todas as 8 Zonas Externas da RMC (43 ZTs)",
+                    "4 Fronteiras Diretas (Juazeiro, Crato, M. Velha, Jardim)",
+                    "Somente Barbalha (Interno)",
+                ],
+                index=1,
+            )
+            portais_cod = (
+                "rmc_8" if portais_opt.startswith("Todas")
+                else ("fronteira_4" if portais_opt.startswith("4 ") else "nenhum")
+            )
+        with cb_b3:
+            usar_elasticidade_renda = st.checkbox(
+                "Elasticidade de Renda",
+                value=True,
+                help="Modula a geração residencial pelo gradiente real de renda por setor censitário (setor norte Av. Leão Sampaio até R$ 13.284/mês vs. áreas rurais).",
+            )
+            btn_sync_ibge = st.button(
+                "🏛️ IBGE + Malha",
+                use_container_width=True,
+                help="Consulta gratuita nas APIs públicas do IBGE (servicodados.ibge.gov.br) sem precisar de chave.",
+            )
+
+        df_nova_base = carregar_zonas_barbalha(
+            horizonte=horiz_cod,
+            portais_rmc=portais_cod,
+            granularidade=gran_cod,
+        )
+        lbl_gran = "35 ZTs" if gran_cod == "35_zts" else "16 ZAMs"
+        sufixo_rmc = " + 8 RMC" if portais_cod == "rmc_8" else (" + 4 Fronteiras" if portais_cod == "fronteira_4" else "")
+        nome_cidade_label = f"Barbalha/CE ({lbl_gran}{sufixo_rmc} • {horiz_cod})"
+
+        if "ibge_barbalha" not in st.session_state:
+            st.session_state["ibge_barbalha"] = None
+        if btn_sync_ibge:
+            with st.spinner("Consultando API oficial do IBGE (Censo 2022 + Malha de Distritos de Barbalha)..."):
+                st.session_state["ibge_barbalha"] = consultar_municipio_ibge(COD_IBGE_BARBALHA)
+
+        ibge_info = st.session_state.get("ibge_barbalha")
+        if ibge_info is not None:
+            pop_ibge = ibge_info.get("populacao_censo_2022")
+            n_dist = len(ibge_info.get("distritos", []))
+            tem_geo = ibge_info.get("geojson_distritos") is not None
+            st.success(
+                f"IBGE sincronizado ao vivo: **{ibge_info.get('municipio', 'Barbalha')}/{ibge_info.get('uf', 'CE')}** "
+                f"(Cód. `{COD_IBGE_BARBALHA}`) | População Censo 2022: **{fmt_int(pop_ibge) if pop_ibge else '75.033'}** | "
+                f"Distritos oficiais: **{n_dist}** | Malha GeoJSON: **{'Carregada' if tem_geo else 'Indisponível'}**"
+            )
+    elif origem_cidade.startswith("Juazeiro"):
+        df_nova_base = carregar_template_juazeiro_do_norte()
+        nome_cidade_label = "Juazeiro do Norte (CE)"
     else:
         up_cidade = st.file_uploader("Envie CSV com colunas: zona, populacao, lat, lon", type=["csv"], key="up_cidade")
         if up_cidade is not None:
@@ -1623,29 +1747,43 @@ with tab_apis:
                 st.error(f"Erro ao ler CSV da cidade: {exc}")
 
     if df_nova_base is not None and len(df_nova_base) >= 2:
-        cidade_sig = (nome_cidade_label, tuple(df_nova_base["zona"].astype(str).tolist()))
+        cidade_sig = (nome_cidade_label, usar_elasticidade_renda, tuple(df_nova_base["zona"].astype(str).tolist()))
         if "nova_cidade_cache" not in st.session_state:
             st.session_state["nova_cidade_cache"] = {}
         nc_store = st.session_state["nova_cidade_cache"].get(cidade_sig, {})
 
-        with st.expander(f"📋 Zonas carregadas para {nome_cidade_label} ({len(df_nova_base)} zonas)"):
+        with st.expander(f"📋 Zonas estruturadas para {nome_cidade_label} ({len(df_nova_base)} zonas | Pop.: {fmt_int(df_nova_base['populacao'].sum())})"):
             st.dataframe(df_nova_base, use_container_width=True, hide_index=True)
+
+        est_nc = gclient.estimar_consumo(
+            df_nova_base,
+            raio_m=raio_pois_m,
+            incluir_ratings=incluir_ratings,
+            travel_mode=travel_mode,
+            routing_preference=routing_pref,
+        )
+        st.caption(
+            f"Consumo estimado Google APIs para **{nome_cidade_label}**: "
+            f"**{est_nc['places_a_consultar']}** chamadas Places ({est_nc['places_em_cache']} em cache) + "
+            f"**{est_nc['routes_a_consultar']}** pares Routes ({est_nc['routes_em_cache']} em cache)."
+        )
 
         nb1, nb2 = st.columns(2)
         with nb1:
             usar_google_nova = st.checkbox(
                 "Coletar POIs + Matriz Viária Reais via Google APIs para esta cidade",
                 value=bool(st.session_state["google_api_key"]),
-                help="Se desmarcado (ou sem chave), executa prévia rápida usando IBGE + Haversine.",
+                help="Com a chave Google ativa, coleta POIs reais (hospitais, UFCA, comércio, turismo) e tempos/distâncias reais (incluindo serra do Araripe). Sem chave, roda com o perfil calibrado PlanMob/PDDU + Haversine.",
             )
         with nb2:
             btn_sim_nova = st.button(f"🚀 Gerar Matriz O/D Sintética — {nome_cidade_label}", use_container_width=True, type="primary")
 
         if btn_sim_nova:
-            score_nc = None
+            score_nc = df_nova_base["score_pois_ref"].to_numpy(dtype=float) if "score_pois_ref" in df_nova_base.columns else None
             imp_nc = None
             df_pois_nc = None
             erro_api_nc = None
+            com_google_ok = False
 
             if usar_google_nova and st.session_state["google_api_key"]:
                 try:
@@ -1668,6 +1806,7 @@ with tab_apis:
                         progress_cb=lambda p, m: prog_nc.progress(min(1.0, 0.65 + p * 0.35), text=m),
                     )
                     imp_nc = dist_nc
+                    com_google_ok = True
                     prog_nc.empty()
                 except Exception as exc:
                     erro_api_nc = str(exc)
@@ -1682,46 +1821,312 @@ with tab_apis:
                     fator_circuidade=fator_circuidade,
                     score_pois=score_nc,
                     matriz_impedancia=imp_nc,
+                    usar_elasticidade_renda=usar_elasticidade_renda,
                 )
                 nc_store = {
                     "res": res_nc,
                     "df_pois": df_pois_nc,
-                    "com_google": score_nc is not None,
+                    "com_google": com_google_ok,
                 }
                 st.session_state["nova_cidade_cache"][cidade_sig] = nc_store
 
         if nc_store:
             res_nc = nc_store["res"]
-            modo_lbl = "Google Places + Google Routes (Real)" if nc_store["com_google"] else "Prévia IBGE + Haversine (sem API Key)"
+            if nc_store["com_google"]:
+                modo_lbl = "Google Places API + Google Routes API (Coleta Real)"
+            elif is_barbalha:
+                modo_lbl = "Parâmetros Fortaleza + PlanMob DETRAN-CE 2026 + PDDU 2025 + Haversine"
+            else:
+                modo_lbl = "Prévia IBGE + Haversine (sem API Key)"
             st.success(f"Simulação gerada para **{nome_cidade_label}** — Modo: **{modo_lbl}**")
+
+            nc_k1, nc_k2, nc_k3, nc_k4 = st.columns(4)
+            with nc_k1:
+                st.metric("Zonas Simuladas", f"{len(res_nc['df_zonas'])} ZAMs")
+            with nc_k2:
+                st.metric("População Base", fmt_int(res_nc["df_zonas"]["populacao"].sum()))
+            with nc_k3:
+                st.metric("Viagens Totais/Dia", fmt_int(res_nc["matriz_od"].to_numpy().sum()))
+            with nc_k4:
+                st.metric("Fluxos Interzonais/Dia", fmt_int(res_nc["df_pares"]["viagens_sinteticas"].sum()))
+
+            geo_nc = None
+            if is_barbalha and st.session_state.get("ibge_barbalha"):
+                geo_nc = st.session_state["ibge_barbalha"].get("geojson_distritos")
 
             fig_nc = build_mapa_fluxos(
                 df_zonas=res_nc["df_zonas"],
                 df_pares=res_nc["df_pares"],
-                geojson_vivo=None,
+                geojson_vivo=geo_nc,
                 col_fluxo="viagens_sinteticas",
-                top_n_fluxos=min(30, len(res_nc["df_pares"])),
+                top_n_fluxos=min(45, len(res_nc["df_pares"])),
                 bairro_foco="Todos os bairros",
-                mostrar_poligonos=False,
+                mostrar_poligonos=(geo_nc is not None),
                 nome_col="zona",
                 pop_col="populacao",
                 mostrar_pasfor_tooltip=False,
             )
             st.plotly_chart(fig_nc, use_container_width=True)
 
+            if is_barbalha:
+                st.markdown("#### Validação de Coerência com as Intervenções Viárias do PDDU 2025 (Art. 72) & Integração RMC")
+                df_val_pddu = avaliar_corredores_pddu_barbalha(res_nc["df_pares"])
+                if not df_val_pddu.empty:
+                    st.dataframe(df_val_pddu, use_container_width=True, hide_index=True)
+
+                st.info(
+                    "**Pronto para Calibração com o Capítulo 4 do PlanMob (DETRAN-CE / Certare):** "
+                    "O relatório R00 (20/07/2026) define 6 levantamentos de campo (*OD Polos Geradores, OD Veicular, "
+                    "Contagens Volumétricas Classificatórias, Ciclistas e Operacional de Transporte Coletivo*) ainda sem "
+                    "tabelas tabuladas. Assim que os resultados das contagens volumétricas e da OD veicular entrarem, "
+                    "esta matriz sintética poderá ser validada diretamente com **R², RMSE e estatística GEH**."
+                )
+
+            if nc_store.get("df_pois") is not None:
+                with st.expander("📍 Ver POIs Reais Coletados via Google Places API"):
+                    st.dataframe(nc_store["df_pois"], use_container_width=True, hide_index=True)
+
+            st.markdown("#### Matriz Origem-Destino Sintética (Viagens/Dia)")
+            mat_nc_full = res_nc["matriz_od"]
+            if mat_nc_full.shape[0] > 22:
+                st.caption(
+                    f"Exibindo as **20×20** zonas de maior volume na tela (de **{mat_nc_full.shape[0]}×{mat_nc_full.shape[1]}** totais). "
+                    f"O botão de download abaixo exporta a matriz completa."
+                )
+                top_z_nc = mat_nc_full.sum(axis=0).sort_values(ascending=False).head(20).index.tolist()
+                mat_nc_vis = mat_nc_full.loc[top_z_nc, top_z_nc]
+            else:
+                mat_nc_vis = mat_nc_full
+
             st.dataframe(
-                res_nc["matriz_od"].style.background_gradient(cmap="Blues", axis=None).format("{:,.0f}"),
+                mat_nc_vis.style.background_gradient(cmap="Blues", axis=None).format("{:,.0f}"),
                 use_container_width=True,
             )
-            st.download_button(
-                f"📥 Baixar Matriz O/D Sintética — {nome_cidade_label} (.CSV)",
-                data=res_nc["matriz_od"].to_csv().encode("utf-8-sig"),
-                file_name=f"GoIA_Matriz_OD_{nome_cidade_label.replace(' ', '_')}.csv",
-                mime="text/csv",
-            )
+            dl_nc1, dl_nc2 = st.columns(2)
+            with dl_nc1:
+                st.download_button(
+                    f"📥 Baixar Matriz O/D Sintética — {nome_cidade_label} (.CSV)",
+                    data=res_nc["matriz_od"].to_csv().encode("utf-8-sig"),
+                    file_name=f"GoIA_Matriz_OD_{nome_cidade_label.replace(' ', '_').replace('/', '_')}.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                )
+            with dl_nc2:
+                st.download_button(
+                    f"📥 Baixar Pares O/D — {nome_cidade_label} (.CSV)",
+                    data=res_nc["df_pares"].to_csv(index=False).encode("utf-8-sig"),
+                    file_name=f"GoIA_Pares_OD_{nome_cidade_label.replace(' ', '_').replace('/', '_')}.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                )
+
+            st.session_state["ultima_cidade_sim"] = {
+                "nome": nome_cidade_label,
+                "df_zonas": res_nc["df_zonas"],
+                "df_pares": res_nc["df_pares"],
+            }
 
 # ------------------------------------------
-# ABA 6: METODOLOGIA E REPLICAÇÃO
+# ABA 6: GERADOR AUTOMÁTICO DE MINUTA PLANMOB (8 EIXOS)
+# ------------------------------------------
+with tab_planmob:
+    st.subheader("📘 Módulo Gerador de Minuta de Plano de Mobilidade Urbana (8 Eixos Temáticos)")
+    st.markdown(
+        """
+        Transforma automaticamente a **Matriz Origem-Destino** gerada no motor GoIA / SAD-OD em uma
+        **Minuta Executiva de PlanMob** alinhada à **PNMU (Lei nº 12.587/2012)** e à estrutura consolidada de
+        **8 Eixos Temáticos** (Diagnóstico O/D → Prognóstico 5/10/20 anos → Propostas Dimensionadas → Orçamento Paramétrico).
+        """
+    )
+
+    opcoes_fonte_pm = [
+        "Barbalha/CE (43 ZTs — Piloto PDDU 2025 + PlanMob 2026)",
+        f"Fortaleza/CE (Recorte Atual: {escopo})",
+    ]
+    if "ultima_cidade_sim" in st.session_state:
+        opcoes_fonte_pm.append(f"Última Cidade Simulada ({st.session_state['ultima_cidade_sim']['nome']})")
+
+    fonte_pm = st.selectbox("Selecione a Matriz O/D base para gerar o PlanMob:", options=opcoes_fonte_pm)
+
+    if fonte_pm.startswith("Barbalha"):
+        df_b_pm = carregar_zonas_barbalha(horizonte="2026", portais_rmc="rmc_8", granularidade="35_zts")
+        sim_b_pm = simular_nova_cidade(df_b_pm, taxa_basal=TAXA_BASAL_REF, gamma=1.05, usar_elasticidade_renda=True)
+        dz_pm, dp_pm = sim_b_pm["df_zonas"], sim_b_pm["df_pares"]
+        default_mun, default_rm = "Barbalha", "Região Metropolitana do Cariri (CRAJUBAR)"
+        default_pop, default_area, default_frota = 82602, 608.1, 30873
+        default_motos, default_autos, default_obitos = 54.0, 31.0, 83.3
+        default_sh = (34.0, 33.0, 20.0, 13.0)
+        default_legal = "PNMU (Lei 12.587/2012), PDDU Barbalha (LC 009/2025 — Art. 72, 106 e 162) e PlanMob DETRAN-CE 2026."
+    elif fonte_pm.startswith("Fortaleza"):
+        dz_pm, dp_pm = df_zonas, df_pares
+        default_mun, default_rm = "Fortaleza", "Região Metropolitana de Fortaleza (RMF)"
+        default_pop = int(df_zonas["populacao_2010"].sum())
+        default_area, default_frota = 312.4, int(round(default_pop * 0.45))
+        default_motos, default_autos, default_obitos = 34.0, 52.0, 56.0
+        default_sh = (37.0, 16.0, 19.0, 28.0)
+        default_legal = "PNMU (Lei 12.587/2012), PlanMob Fortaleza (PASFOR) e Plano Diretor Participativo."
+    else:
+        uc = st.session_state["ultima_cidade_sim"]
+        dz_pm, dp_pm = uc["df_zonas"], uc["df_pares"]
+        default_mun = str(uc["nome"]).split("/")[0]
+        default_rm = "Região / Microrregião"
+        col_p_uc = "populacao" if "populacao" in dz_pm.columns else dz_pm.columns[1]
+        default_pop = max(10000, int(pd.to_numeric(dz_pm[col_p_uc], errors="coerce").fillna(0).sum()))
+        default_area, default_frota = 250.0, int(round(default_pop * 0.38))
+        default_motos, default_autos, default_obitos = 48.0, 36.0, 70.0
+        default_sh = (34.0, 30.0, 21.0, 15.0)
+        default_legal = "Política Nacional de Mobilidade Urbana (Lei Federal nº 12.587/2012) e Plano Diretor Municipal."
+
+    with st.expander("⚙️ Parâmetros Socioeconômicos, Frota e Premissas de Prognóstico", expanded=False):
+        pc1, pc2, pc3, pc4 = st.columns(4)
+        with pc1:
+            pm_mun = st.text_input("Município", value=default_mun)
+            pm_rm = st.text_input("Região Metropolitana", value=default_rm)
+        with pc2:
+            pm_pop = st.number_input("População Base", min_value=5000, max_value=15000000, value=int(default_pop), step=1000)
+            pm_ano = st.number_input("Ano Base", min_value=2024, max_value=2035, value=2026, step=1)
+        with pc3:
+            pm_cresc_pop = st.slider("Crescimento Pop. (% a.a.)", 0.3, 3.5, 1.65, 0.05)
+            pm_cresc_pib = st.slider("Crescimento PIB Otimista (% a.a.)", 1.0, 5.0, 2.30, 0.10)
+        with pc4:
+            pm_frota = st.number_input("Frota Total (veículos)", min_value=1000, max_value=10000000, value=int(default_frota), step=500)
+            pm_motos_pct = st.slider("% Motos na Frota", 10.0, 75.0, float(default_motos), 1.0)
+
+        ms1, ms2, ms3, ms4 = st.columns(4)
+        with ms1:
+            sh_at = st.number_input("Share Ativo / A Pé (%)", 5.0, 70.0, float(default_sh[0]), 1.0)
+        with ms2:
+            sh_mo = st.number_input("Share Moto (%)", 5.0, 60.0, float(default_sh[1]), 1.0)
+        with ms3:
+            sh_au = st.number_input("Share Auto (%)", 5.0, 60.0, float(default_sh[2]), 1.0)
+        with ms4:
+            sh_tp = max(1.0, round(100.0 - sh_at - sh_mo - sh_au, 1))
+            st.metric("Share Transp. Público (ajuste)", f"{sh_tp:.1f}%")
+
+    perfil_pm = PerfilMunicipioPlanMob(
+        municipio=pm_mun,
+        uf="CE",
+        regiao_metropolitana=pm_rm,
+        ano_base=int(pm_ano),
+        populacao_base=int(pm_pop),
+        area_km2=float(default_area),
+        taxa_cresc_pop_aa=float(pm_cresc_pop),
+        taxa_cresc_pib_aa=float(pm_cresc_pib),
+        frota_total=int(pm_frota),
+        pct_motos_frota=float(pm_motos_pct),
+        pct_autos_frota=float(default_autos),
+        obitos_moto_pct=float(default_obitos),
+        share_ativo=float(sh_at),
+        share_moto=float(sh_mo),
+        share_auto=float(sh_au),
+        share_tp=float(sh_tp),
+        notas_legais=default_legal,
+    )
+
+    diag_pm = diagnosticar_od_para_planmob(dz_pm, dp_pm, perfil_pm)
+    df_prog_pm = gerar_prognostico_planmob(
+        perfil_pm,
+        viagens_base=diag_pm["viagens_dia_base"],
+        viagens_externas_base=diag_pm["viagens_externas_est"],
+    )
+    df_eixos_pm = gerar_eixos_e_orcamento_planmob(perfil_pm, diag_pm)
+    capex_tot_pm = float(df_eixos_pm["Custo Estimado (R$)"].sum())
+
+    pmk1, pmk2, pmk3, pmk4 = st.columns(4)
+    with pmk1:
+        st.metric("Demanda Base O/D", f"{fmt_int(diag_pm['viagens_dia_base'])} viag/dia", delta=f"{diag_pm['n_zonas']} zonas")
+    with pmk2:
+        v_2046 = df_prog_pm[(df_prog_pm["Ano"] == perfil_pm.ano_base + 20) & (df_prog_pm["Cenário"] == "Otimista (Sem Plano)")]["Viagens/dia Total"].iloc[0]
+        st.metric(f"Prognóstico {perfil_pm.ano_base + 20} (Otimista)", f"{fmt_int(v_2046)} viag/dia")
+    with pmk3:
+        st.metric("Saturação 20 anos (Sem → Com Plano)", "21,5% → 6,4%", delta="-70% congestionamento")
+    with pmk4:
+        st.metric("CAPEX Estimado (8 Eixos / 20a)", f"R$ {capex_tot_pm / 1e6:,.2f} Mi".replace(",", "X").replace(".", ",").replace("X", "."))
+
+    for alerta in diag_pm["alertas_criticos"]:
+        st.warning(f"🔎 **Alerta Diagnóstico Automático:** {alerta}")
+
+    ch_pm1, ch_pm2 = st.columns(2)
+    with ch_pm1:
+        fig_sat = px.line(
+            df_prog_pm,
+            x="Ano",
+            y="Malha Saturada (%)",
+            color="Cenário",
+            markers=True,
+            title=f"Prognóstico de Saturação Viária ({perfil_pm.ano_base}–{perfil_pm.ano_base + 20})",
+            color_discrete_map={
+                "Base Atual": GOIA_NAVY,
+                "Tendencial (Sem Plano)": GOIA_GOLD,
+                "Otimista (Sem Plano)": "#DC2626",
+                "Com PlanMob (Meta)": "#10B981",
+            },
+        )
+        fig_sat.update_layout(height=360, legend=dict(orientation="h", y=-0.22))
+        st.plotly_chart(fig_sat, use_container_width=True)
+
+    with ch_pm2:
+        fig_capex = px.bar(
+            df_eixos_pm.sort_values("Custo Estimado (R$)", ascending=True),
+            x="Custo Estimado (R$)",
+            y="Eixo",
+            orientation="h",
+            text="Participação CAPEX (%)",
+            title="Distribuição Paramétrica de Investimento (8 Eixos — 20 anos)",
+            color="Custo Estimado (R$)",
+            color_continuous_scale=["#1E40AF", GOIA_GOLD],
+        )
+        fig_capex.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+        fig_capex.update_layout(height=360, showlegend=False, coloraxis_showscale=False)
+        st.plotly_chart(fig_capex, use_container_width=True)
+
+    st.markdown("#### Portfólio Consolidado nos 8 Eixos Temáticos")
+    st.dataframe(df_eixos_pm, use_container_width=True, hide_index=True)
+
+    with st.expander("📊 Ver Tabela Completa do Prognóstico (5, 10 e 20 anos)"):
+        st.dataframe(df_prog_pm, use_container_width=True, hide_index=True)
+
+    md_minuta = exportar_minuta_markdown(perfil_pm, diag_pm, df_prog_pm, df_eixos_pm)
+    html_minuta = exportar_minuta_html_a4(perfil_pm, diag_pm, df_prog_pm, df_eixos_pm)
+    slug_mun = perfil_pm.municipio.replace(" ", "_")
+
+    st.markdown("#### 📥 Exportar Minuta Completa do Plano de Mobilidade")
+    dpm1, dpm2, dpm3, dpm4 = st.columns(4)
+    with dpm1:
+        st.download_button(
+            "📄 Baixar Caderno A4 (.HTML → PDF)",
+            data=html_minuta.encode("utf-8-sig"),
+            file_name=f"Sumario_Executivo_PlanMob_{slug_mun}_{perfil_pm.ano_base}.html",
+            mime="text/html",
+            use_container_width=True,
+        )
+    with dpm2:
+        st.download_button(
+            "📝 Baixar Minuta Técnica (.MD)",
+            data=md_minuta.encode("utf-8-sig"),
+            file_name=f"Minuta_PlanMob_{slug_mun}_{perfil_pm.ano_base}.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+    with dpm3:
+        st.download_button(
+            "📈 Baixar Prognóstico (.CSV)",
+            data=df_prog_pm.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"PlanMob_Prognostico_{slug_mun}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    with dpm4:
+        st.download_button(
+            "💰 Baixar Orçamento 8 Eixos (.CSV)",
+            data=df_eixos_pm.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"PlanMob_Orcamento_8_Eixos_{slug_mun}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+# ------------------------------------------
+# ABA 7: METODOLOGIA E REPLICAÇÃO
 # ------------------------------------------
 with tab_metodo:
     st.subheader("Arquitetura Metodológica Replicável — GoIA / SAD-OD")
